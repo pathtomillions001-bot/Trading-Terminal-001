@@ -149,7 +149,7 @@ function planTags(m) {
 
 function cardHtml(m) {
   if (!m.ready) {
-    return `<div class="ch"><div><h2>${m.id}</h2><small>${esc(m.name)}</small></div></div><p class="cs">${m.status.state === 'down' ? 'Not connected. ' : ''}${esc(m.status.note || 'Loading')}</p>`;
+    return `<div class="ch"><div><h2>${m.id}</h2><small>${esc(m.name)}</small></div></div><p class="cs wrap">${m.status.state === 'down' ? 'Not connected, trying again every 30 seconds. ' : ''}${esc(m.status.note || 'Loading')}</p>`;
   }
   const s = m.setup;
   const p = s.plan;

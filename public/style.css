@@ -172,3 +172,4 @@ tr td:nth-child(3) { color: rgb(var(--c)); }
   #dChecks > div { grid-template-columns: 1fr 1fr; } #dChecks span:last-child { grid-column: 1 / 3; }
 }
 @media (prefers-reduced-motion: reduce) { .tile { transition: none; } }
+.cs.wrap { white-space: normal; overflow-wrap: anywhere; }

@@ -269,7 +269,7 @@ export function drawFlow(cv, { state, lanes, visible, rects, splitY, leftW, tile
 
   // the gate: how many tiles are bullish and bearish
   const total = tilesOn.up + tilesOn.dn || 1;
-  if (!compact) {
+  if (!compact && rects.length) {
     const half = (g.bottom - g.top) / 2;
     const gu = g.top + Math.max(8, half * 0.9 * (tilesOn.up / total));
     const gd = g.bottom - Math.max(8, half * 0.9 * (tilesOn.dn / total));
