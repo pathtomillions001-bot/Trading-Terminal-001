@@ -1,0 +1,42 @@
+import { setNow } from './clock.js';
+import { createServer } from './server.js';
+import { SimFeed } from './feeds/sim.js';
+import { Store } from './store.js';
+import { Terminal } from './terminal.js';
+import { DAY, dayStart, tradingWeekday } from './time.js';
+
+const demo = process.argv.includes('--demo');
+const port = Number(process.env.PORT || 4700);
+const host = process.env.HOST || '127.0.0.1';
+
+if (demo) {
+  // the latest weekday at 13:40 New York, so there is a day's movement to look at
+  let start = dayStart(Date.now()) - DAY;
+  while ([0, 6].includes(tradingWeekday(start))) start -= DAY;
+  setNow(start + (20 * 60 + 40) * 60e3);
+}
+
+// demo signals are made up, so they never touch the real results file
+const store = new Store(demo ? ':memory:' : 'data/terminal.db');
+const terminal = new Terminal({ store, demo, makeFeed: demo ? m => new SimFeed(m.id) : null });
+const server = createServer(terminal);
+
+server.on('error', err => {
+  console.error(err.code === 'EADDRINUSE' ? `Port ${port} is in use. Close the other copy, or set PORT.` : err.message);
+  process.exit(1);
+});
+server.listen(port, host, () => {
+  console.log(`Trading Terminal ${demo ? '(DEMO, simulated prices) ' : ''}at http://localhost:${port}`);
+});
+await terminal.start();
+for (const m of terminal.markets) console.log(`  ${m.cfg.id}: ${m.status.state === 'down' ? `NOT CONNECTED, ${m.status.note}` : m.feed.label}`);
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    terminal.stop();
+    server.dropClients();
+    server.close();
+    store.close();
+    process.exit(0);
+  });
+}

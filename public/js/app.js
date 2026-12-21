@@ -1,0 +1,426 @@
+import { drawChart, drawFlow, drawProfile, rgb } from './draw.js';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const num = (v, d) => (v == null ? '–' : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
+const pct = v => (v == null ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(Math.abs(v) < 0.1 ? 3 : 2)}%`);
+const cls = s => (s > 0 ? 'up' : s < 0 ? 'dn' : 'flat');
+const RERANK_MS = 5000; // tiles swap places at most this often, so the eye can follow
+
+const f = { market: '', side: 0, tf: '', sort: 'strength' };
+let S = null;
+let lanes = [];
+let lanesKey = '';
+let order = [];
+let rankedAt = 0;
+let lastMsg = 0;
+let dialog = null; // null | 'signals' | 'help' | { m, tf }
+const tileEls = new Map();
+const cardEls = new Map();
+
+const market = id => S.markets.find(m => m.id === id);
+const setHtml = (el, html) => {
+  if (el._html !== html) {
+    el._html = html;
+    el.innerHTML = html;
+  }
+};
+
+/* ---- tiles ---- */
+
+/** How many tiles per column, strongest (rightmost) column first. */
+function columns(n, cols) {
+  if (n <= cols) return Array(n).fill(1);
+  const w = cols === 4 ? [0.16, 0.22, 0.29, 0.33] : Array(cols).fill(1 / cols);
+  const out = w.map(x => Math.max(1, Math.floor(x * n)));
+  for (let i = cols - 1; out.reduce((a, b) => a + b, 0) < n; i = (i + cols - 1) % cols) out[i]++;
+  return out;
+}
+
+function layout(W, H, list) {
+  const cols = W < 480 ? 3 : 4;
+  const widths = cols === 4 ? [0.32, 0.25, 0.225, 0.205] : [0.36, 0.33, 0.31];
+  const up = list.filter(t => t.group > 0);
+  const dn = list.filter(t => t.group < 0);
+  let share = list.length ? up.length / list.length : 0.5;
+  if (up.length && dn.length) share = Math.min(0.74, Math.max(0.26, share));
+  const split = share * H;
+  const gap = 4;
+  const rects = new Map();
+  for (const [group, y0, y1] of [[up, 0, dn.length ? split - 7 : H], [dn, up.length ? split + 7 : 0, H]]) {
+    let i = 0;
+    let right = W;
+    columns(group.length, cols).forEach((count, c) => {
+      const w = widths[c] * W;
+      const h = (y1 - y0 + gap) / count;
+      for (let r = 0; r < count; r++, i++) {
+        rects.set(group[i].id, { x: right - w, y: y0 + r * h, w: w - gap, h: h - gap, rank: i + 1, group: group[i].group });
+      }
+      right -= w;
+    });
+  }
+  return { rects, split };
+}
+
+function filtered() {
+  return S.tiles.filter(t => (!f.market || t.m === f.market) && (!f.tf || t.tf === f.tf) && (!f.side || t.group === f.side));
+}
+
+const SORTS = {
+  strength: (a, b) => b.strength - a.strength || b.agree - a.agree,
+  move: (a, b) => Math.abs(b.chg) / b.atrPct - Math.abs(a.chg) / a.atrPct,
+  zone: (a, b) => (a.zone?.dist ?? 99) - (b.zone?.dist ?? 99),
+};
+
+function zoneText(t) {
+  if (!t.zone) return 'NO ZONE';
+  if (t.zone.status === 'IN') return 'IN ZONE';
+  return t.zone.dist < 0.5 ? 'NEAR ZONE' : `ZONE ${t.zone.distPct.toFixed(2)}%`;
+}
+
+function renderTiles() {
+  const list = filtered();
+  const ids = new Set(list.map(t => t.id));
+  const now = performance.now();
+  if (now - rankedAt > RERANK_MS || order.length !== ids.size || order.some(id => !ids.has(id))) {
+    order = [...list].sort(SORTS[f.sort]).map(t => t.id);
+    rankedAt = now;
+  }
+  const byId = new Map(list.map(t => [t.id, t]));
+  const sorted = order.map(id => byId.get(id));
+  const box = $('tiles');
+  const lay = layout(box.clientWidth, box.clientHeight, sorted);
+  for (const [id, el] of tileEls) {
+    if (!ids.has(id)) {
+      el.remove();
+      tileEls.delete(id);
+    }
+  }
+  for (const t of sorted) {
+    let el = tileEls.get(t.id);
+    if (!el) {
+      el = document.createElement('button');
+      el.innerHTML = '<span class="th"></span><canvas></canvas>';
+      el.onclick = () => openDetail(t.m, t.tf);
+      box.append(el);
+      tileEls.set(t.id, el);
+    }
+    const r = lay.rects.get(t.id);
+    const m = market(t.m);
+    el.className = `tile ${cls(t.group)}${r.rank <= 2 && r.w > 110 ? ' top' : ''}${t.side ? '' : ' weak'}`;
+    el.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
+    el.setAttribute('aria-label', `${t.m} ${t.tf}, ${t.side > 0 ? 'bullish' : t.side < 0 ? 'bearish' : 'mixed'}, strength ${t.strength}`);
+    setHtml(el.firstChild, `<span class="tn"><b>${m.short}</b><i>${t.tf}</i><em>${t.strength}</em></span>
+      <span class="tc"><span class="${cls(t.chg)}">${pct(t.chg)}</span><span class="dots">${t.checks.map(c => `<i class="${cls(c.side)}"></i>`).join('')}</span></span>
+      <span class="tz">${zoneText(t)}</span>`);
+    drawProfile(el.lastChild, t, m.price, v => num(v, m.decimals));
+  }
+  const box0 = box.offsetLeft;
+  const top = box.offsetTop;
+  return {
+    splitY: top + lay.split,
+    rects: sorted.map(t => {
+      const r = lay.rects.get(t.id);
+      return { id: t.id, m: t.m, group: t.group, x: box0 + r.x, r: box0 + r.x + r.w, cy: top + r.y + r.h / 2 };
+    }),
+  };
+}
+
+/* ---- cards ---- */
+
+const STATE = {
+  MIXED: () => 'Timeframes disagree. No trade.',
+  NO_ZONE: () => 'No good zone nearby. No trade yet.',
+  WAIT: s => `Wait: price is ${s.zone.distPct.toFixed(2)}% from the ${s.zone.tf} zone`,
+  NEAR: s => `Close to the ${s.zone.tf} zone`,
+  IN_ZONE: s => `In the ${s.zone.tf} zone now`,
+};
+
+function planTags(m) {
+  const { plan, zone } = m.setup;
+  if (!plan) return [];
+  return [
+    { k: 'T2', p: plan.t2.p, c: rgb(m.setup.side) },
+    { k: 'T1', p: plan.t1.p, c: rgb(m.setup.side) },
+    { k: 'Z', p: (zone.lo + zone.hi) / 2, c: '225,232,238' },
+    { k: 'SL', p: plan.stop, c: '255,179,71' },
+  ];
+}
+
+function cardHtml(m) {
+  if (!m.ready) {
+    return `<div class="ch"><div><h2>${m.id}</h2><small>${esc(m.name)}</small></div></div><p class="cs">${m.status.state === 'down' ? 'Not connected. ' : ''}${esc(m.status.note || 'Loading')}</p>`;
+  }
+  const s = m.setup;
+  const p = s.plan;
+  const n = v => num(v, m.decimals);
+  const word = s.side > 0 ? 'BULLISH' : s.side < 0 ? 'BEARISH' : 'MIXED';
+  const total = p ? Math.abs(p.t2.p - p.stop) : 0;
+  const at = v => (total ? Math.min(100, Math.max(0, (Math.abs(v - p.stop) / total) * 100 * (Math.sign(v - p.stop) === s.side ? 1 : 0))) : 0);
+  const warn = m.status.state === 'live' ? s.cautions[0] : `Feed ${m.status.state}: prices are old`;
+  return `<div class="ch"><div class="cn"><h2>${m.id}</h2><small>${esc(m.name)}</small></div>
+      <div class="cb"><span class="badge">${word}</span><span class="ring" style="--s:${s.score}" title="Setup score out of 100"><b>${s.score}</b></span></div>
+      <div class="cq"><div class="cp">${pct(m.chg)}</div><div class="cv">${n(m.price)} <span>${m.price >= m.dayOpen ? '+' : '−'}${n(Math.abs(m.price - m.dayOpen))}</span></div></div></div>
+    <p class="cs"><b>${STATE[s.state](s)}</b>${warn ? `<span title="${esc(s.cautions.join('; '))}">${esc(warn)}${s.cautions.length > 1 ? ` +${s.cautions.length - 1}` : ''}</span>` : ''}</p>
+    ${p ? `<dl>
+      <div class="sl"><dt>Stop</dt><dd>${n(p.stop)}</dd></div>
+      <div><dt>Zone</dt><dd>${n(s.zone.lo)}–${n(s.zone.hi)}</dd></div>
+      <div class="tg"><dt>Target 1</dt><dd title="${esc(p.t1.label)}">${n(p.t1.p)}</dd></div>
+      <div class="tg"><dt>Target 2</dt><dd title="${esc(p.t2.label)}">${n(p.t2.p)}</dd></div>
+      <div class="rr"><dt>Risk ${p.riskPct.toFixed(2)}%</dt><dd>1:${p.rr1} / 1:${p.rr2}</dd></div></dl>
+    <div class="track"><i style="width:${at(p.entry)}%"></i><u style="left:${at(p.t1.p)}%"></u><s style="left:${at(m.price)}%"></s></div>` : ''}`;
+}
+
+function renderCards(tiles) {
+  const box = $('cards');
+  const list = S.markets.filter(m => (!f.market || m.id === f.market) && (!f.side || !m.ready || m.group === f.side))
+    .sort((a, b) => (b.ready ? b.group : -2) - (a.ready ? a.group : -2) || (b.setup?.score ?? 0) - (a.setup?.score ?? 0));
+  for (const [id, el] of cardEls) {
+    if (!list.some(m => m.id === id)) {
+      el.remove();
+      cardEls.delete(id);
+    }
+  }
+  const links = [];
+  let prev = 0;
+  list.forEach((m, i) => {
+    let el = cardEls.get(m.id);
+    if (!el) {
+      el = document.createElement('article');
+      el.innerHTML = '<div class="ct"></div><div class="cc"><canvas></canvas><span class="oi"></span></div>';
+      cardEls.set(m.id, el);
+    }
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    const side = m.ready ? m.group : 0;
+    const big = side !== prev;
+    el.className = `card ${cls(side)}${big ? ' big' : ''}${m.ready && !m.setup.side ? ' mixed' : ''}${m.setup?.state === 'IN_ZONE' ? ' hot' : ''}`;
+    prev = side;
+    setHtml(el.firstChild, cardHtml(m));
+    const cc = el.lastChild;
+    cc.hidden = !m.ready;
+    if (!m.ready) return;
+    setHtml(cc.lastChild, m.oi ? `<b>${m.oi.label}</b> OI ${pct(m.oi.chg)}${m.book == null ? '' : `<span> · Book ${m.book > 0 ? '+' : ''}${Math.round(m.book)}</span>`}` : '');
+    const z = m.setup.zone;
+    drawChart(cc.firstChild, m.chart, { side: m.group, zones: z ? [{ ...z, side: m.setup.side, text: `${z.tf} OB` }] : [], tags: planTags(m), fmt: v => num(v, m.decimals) });
+    const best = tiles.rects.filter(r => r.m === m.id && r.group === m.group).sort((a, b) => b.r - a.r)[0];
+    if (best) links.push({ side: m.group, x0: best.r, y0: best.cy, x1: box.offsetLeft, y1: el.offsetTop + el.offsetHeight / 2 });
+  });
+  return links;
+}
+
+/* ---- dialogs ---- */
+
+const TYPE = { IN_ZONE: 'In zone', NEAR_ZONE: 'Near zone', FLIP: 'Direction changed' };
+const RESULT = { TARGET: 'Target hit', STOP: 'Stopped', OPEN: 'Running', EXPIRED: 'Expired' };
+const clock = ms => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function renderDialog() {
+  if (dialog === 'signals') {
+    const rows = S.signals.map(s => {
+      const m = market(s.market);
+      const n = v => num(v, m?.decimals ?? 2);
+      return `<tr class="${cls(s.side)}"><td>${clock(s.at)}</td><td><b>${esc(s.market)}</b></td><td>${s.side > 0 ? 'Buy' : 'Sell'} side</td><td>${TYPE[s.type] || ''}</td><td>${n(s.price)}</td><td>${n(s.stop)}</td><td>${n(s.t1)}</td><td>${RESULT[s.result] || ''}</td></tr>`;
+    }).join('');
+    const tally = S.tally.map(t => `<span><b>${esc(t.market)}</b> ${t.target} target · ${t.stop} stopped · ${t.open} running</span>`).join('');
+    setHtml($('dlgBody'), `<h2>Signals and results</h2><div class="tally">${tally || 'No “in zone” signals yet.'}</div>
+      <div class="scroll"><table><thead><tr><th>Time<th>Market<th>Side<th>Signal<th>Price<th>Stop<th>Target 1<th>Result</thead><tbody>${rows || '<tr><td colspan="8">Nothing yet. A signal must hold for one minute before it is logged.</td></tr>'}</tbody></table></div>
+      <p>Results are before trading costs. Judge a market only after 50 or more finished signals.</p>`);
+  } else if (dialog?.m) {
+    const t = S.tiles.find(x => x.m === dialog.m && x.tf === dialog.tf);
+    const m = market(dialog.m);
+    if (!t) return;
+    if (!$('dChart')) {
+      $('dlgBody')._html = '';
+      $('dlgBody').innerHTML = '<h2 id="dTitle"></h2><canvas id="dChart"></canvas><div id="dChecks"></div>';
+    }
+    $('dTitle').className = cls(t.side);
+    $('dTitle').textContent = `${m.id} ${t.tf} · ${t.side > 0 ? 'Bullish' : t.side < 0 ? 'Bearish' : 'Mixed'} · strength ${t.strength}`;
+    setHtml($('dChecks'), t.checks.map(c => `<div class="${cls(c.side)}"><b>${esc(c.label)}</b><span class="meter"><i style="width:${c.side ? c.rank * 100 : 0}%"></i></span><span>${c.side ? `${c.side > 0 ? 'Bullish' : 'Bearish'}, stronger than ${Math.round(c.rank * 100)}% of its past` : 'Flat, counts for neither side'}</span></div>`).join('')
+      + (t.known < 0.9 ? `<p>This exchange does not publish past buy/sell sides, so the split is known for ${Math.round(t.known * 100)}% of the volume here.</p>` : ''));
+    if (dialog.data) {
+      drawChart($('dChart'), dialog.data, { big: true, side: t.group, zones: dialog.data.zones.map(z => ({ ...z, text: `${z.quality}` })), tags: [{ k: '', p: m.price, c: '240,245,248' }], fmt: v => num(v, m.decimals) });
+    }
+  }
+}
+
+async function loadDetail() {
+  const d = dialog;
+  if (!d?.m) return;
+  const res = await fetch(`api/detail?m=${d.m}&tf=${d.tf}`).catch(() => null);
+  if (res?.ok && dialog === d) {
+    d.data = await res.json();
+    renderDialog();
+  }
+}
+
+function open(what) {
+  dialog = what;
+  $('dlgBody')._html = '';
+  $('dlgBody').innerHTML = '';
+  if (what === 'help') setHtml($('dlgBody'), HELP);
+  if (!$('dlg').open) $('dlg').showModal();
+  renderDialog();
+}
+const openDetail = (m, tf) => {
+  open({ m, tf });
+  loadDetail();
+};
+setInterval(loadDetail, 5000);
+
+const HELP = `<h2>How to read this</h2><dl class="help">
+<dt>Left: today against the past</dt><dd>White lines are today, from the 17:00 New York open. Coloured lines are the same hours of the last 30 trading days. 1× is one average daily range, so all four markets share one scale.</dd>
+<dt>Middle: 4 markets × 5 timeframes</dt><dd>The strongest are on the right. The five dots are the checks: average price (VWAP), busiest price (POC), buyers against sellers, last 12 candles and order book. The box is the nearest order block, the white tag the busiest price. Click a tile for its chart.</dd>
+<dt>Right: one plan per market</dt><dd>Wait for price to reach the zone. SL is where the idea is wrong; T1 and T2 are the next levels ahead. The ring is a score, not a chance of winning.</dd>
+<dt>Prices</dt><dd>These come from exchange contracts that follow each market. Your broker's price will differ a little, so shift levels to match it. NASDAQ shows the QQQ fund's price, not NAS100 points.</dd></dl>
+<p>Nothing here places orders. Test on a demo account first.</p>`;
+
+$('btnSignals').onclick = () => {
+  $('sigCount').hidden = true;
+  $('sigCount').textContent = '';
+  open('signals');
+};
+$('btnHelp').onclick = () => open('help');
+$('dlgClose').onclick = () => $('dlg').close();
+$('dlg').onclick = e => e.target === $('dlg') && $('dlg').close();
+$('dlg').onclose = () => { dialog = null; };
+
+/* ---- alerts ---- */
+
+let alertsOn = localStorage.getItem('alerts') === '1';
+let audio = null;
+function beep(side) {
+  if (!audio) return;
+  [0, 0.16].forEach((d, i) => {
+    const o = audio.createOscillator();
+    const v = audio.createGain();
+    o.frequency.value = side > 0 ? [620, 830][i] : [620, 460][i];
+    v.gain.setValueAtTime(0.12, audio.currentTime + d);
+    v.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + d + 0.15);
+    o.connect(v).connect(audio.destination);
+    o.start(audio.currentTime + d);
+    o.stop(audio.currentTime + d + 0.16);
+  });
+}
+const showAlerts = () => $('btnAlerts').setAttribute('aria-pressed', String(alertsOn));
+// browsers only allow sound after a click
+addEventListener('pointerdown', () => { if (alertsOn) audio ||= new AudioContext(); });
+$('btnAlerts').onclick = async () => {
+  alertsOn = !alertsOn;
+  localStorage.setItem('alerts', alertsOn ? '1' : '0');
+  showAlerts();
+  if (!alertsOn) return;
+  audio ||= new AudioContext();
+  beep(1);
+  if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission().catch(() => {});
+};
+showAlerts();
+
+function onSignal(s) {
+  const m = market(s.market);
+  const text = `${s.market}: ${TYPE[s.type]}, ${s.side > 0 ? 'buy' : 'sell'} side at ${num(s.price, m.decimals)}`;
+  const el = document.createElement('div');
+  el.className = cls(s.side);
+  el.textContent = text;
+  $('toasts').append(el);
+  setTimeout(() => el.remove(), 12000);
+  const n = $('sigCount');
+  n.textContent = Number(n.textContent || 0) + 1;
+  n.hidden = false;
+  if (!alertsOn) return;
+  beep(s.side);
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try {
+      new Notification(text, { body: s.stop ? `Stop ${num(s.stop, m.decimals)}, target ${num(s.t1, m.decimals)}` : '' });
+    } catch { /* phones only allow this from a service worker; the sound and banner still work */ }
+  }
+}
+
+/* ---- top bar ---- */
+
+function seg(id, key, conv = v => v) {
+  $(id).onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    f[key] = conv(b.dataset.v);
+    for (const x of $(id).children) x.classList.toggle('on', x === b);
+    rankedAt = 0;
+    render();
+  };
+}
+seg('fMarket', 'market');
+seg('fSide', 'side', Number);
+$('fTf').onchange = e => { f.tf = e.target.value; rankedAt = 0; render(); };
+$('fSort').onchange = e => { f.sort = e.target.value; rankedAt = 0; render(); };
+
+function renderBar() {
+  setHtml($('fMarket'), `<button data-v="" class="${f.market ? '' : 'on'}">All</button>${S.markets.map(m => `<button data-v="${m.id}" class="${f.market === m.id ? 'on' : ''}">${m.id}</button>`).join('')}`);
+  const pool = S.tiles.filter(t => (!f.market || t.m === f.market) && (!f.tf || t.tf === f.tf));
+  const up = pool.filter(t => t.group > 0).length;
+  $('nAll').textContent = pool.length;
+  $('nUp').textContent = $('cUp').textContent = up;
+  $('nDn').textContent = $('cDn').textContent = pool.length - up;
+  $('demo').hidden = !S.demo;
+  $('session').textContent = S.sessions.length ? S.sessions.join(' + ') : 'Quiet hours';
+  const live = S.markets.filter(m => m.status.state === 'live').length;
+  $('live').className = `chip ${live === S.markets.length ? 'up' : 'dn'}`;
+  $('live').lastChild.textContent = `${live === S.markets.length ? (S.demo ? 'DEMO' : 'LIVE') : `${live}/${S.markets.length} LIVE`} ${new Date(S.now).toLocaleTimeString('en-GB')}`;
+  const row = m => `<li class="${cls(m.chg)}"><span>${m.short}</span><b>${pct(m.chg)}</b><small>${m.rank == null ? '' : `bigger than ${Math.round(m.rank * 100)}% of days`}</small></li>`;
+  const shown = S.markets.filter(m => m.ready && (!f.market || m.id === f.market)).sort((a, b) => b.move - a.move);
+  setHtml($('movesUp'), shown.filter(m => m.chg >= 0).map(row).join(''));
+  setHtml($('movesDn'), shown.filter(m => m.chg < 0).map(row).join(''));
+}
+
+/* ---- loop ---- */
+
+function render() {
+  if (!S) return;
+  renderBar();
+  const tiles = renderTiles();
+  const links = renderCards(tiles);
+  const visible = new Set(S.markets.filter(m => !f.market || m.id === f.market).map(m => m.id));
+  const left = $('left');
+  const stacked = left.offsetTop > 20;
+  $('flow').style.cssText = stacked ? `top:${left.offsetTop}px;height:${left.offsetHeight}px` : '';
+  drawFlow($('flow'), {
+    state: S, lanes, visible, leftW: left.offsetWidth, ...tiles, links,
+    tilesOn: { up: tiles.rects.filter(r => r.group > 0).length, dn: tiles.rects.filter(r => r.group < 0).length },
+  });
+  if (dialog && dialog !== 'help') renderDialog();
+}
+
+async function loadLanes() {
+  const key = S.markets.map(m => `${S.dayStart}:${m.days ?? 0}`).join();
+  if (key === lanesKey) return;
+  lanesKey = key;
+  try {
+    lanes = await (await fetch('api/lanes')).json();
+    render();
+  } catch {
+    lanesKey = '';
+  }
+}
+
+const es = new EventSource('api/stream');
+es.addEventListener('state', e => {
+  S = JSON.parse(e.data);
+  // the 4-hour tiles always move further than the 5-minute ones, so compare moves in volatility units
+  for (const t of S.tiles) t.atrPct = Math.sqrt({ '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240 }[t.tf]) * (market(t.m).adrPct || 1);
+  lastMsg = performance.now();
+  document.body.classList.remove('stale');
+  render();
+  loadLanes();
+});
+es.addEventListener('signal', e => S && onSignal(JSON.parse(e.data)));
+setInterval(() => {
+  if (performance.now() - lastMsg < 6000) return;
+  document.body.classList.add('stale');
+  $('live').className = 'chip dn';
+  $('live').lastChild.textContent = 'Terminal not running';
+}, 2000);
+
+let raf = 0;
+new ResizeObserver(() => {
+  cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(render);
+}).observe($('stage'));
+document.fonts.ready.then(render);
