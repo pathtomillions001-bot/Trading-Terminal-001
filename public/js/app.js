@@ -15,7 +15,8 @@ let lanesKey = '';
 let order = [];
 let rankedAt = 0;
 let lastMsg = 0;
-let dialog = null; // null | 'signals' | 'help' | { m, tf }
+let dialog = null; // null | 'signals' | 'help' | 'mt5' | { m, tf }
+let mt5 = null; // MT5 panel data from the server
 const tileEls = new Map();
 const cardEls = new Map();
 
@@ -216,6 +217,125 @@ const TYPE = { IN_ZONE: 'In zone', NEAR_ZONE: 'Near zone', FLIP: 'Direction chan
 const RESULT = { TARGET: 'Target hit', STOP: 'Stopped', OPEN: 'Running', EXPIRED: 'Expired' };
 const clock = ms => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+
+/* ---- MT5 panel ---- */
+
+function mt5Rows(list) {
+  return (list || []).map(e => `<tr class="${cls(e.side)}"><td>${clock(e.at)}</td><td><b>${esc(e.market)}</b></td><td>${esc(e.symbol || '')}</td><td>${e.side > 0 ? 'Buy' : e.side < 0 ? 'Sell' : '—'}</td><td>${esc(e.mode)}</td><td>${e.lots ?? '–'}</td><td>${num(e.price, 2)}</td><td>${num(e.stop, 2)}</td><td>${num(e.t1, 2)}</td><td>${esc(e.status)}</td><td title="${esc(e.note || '')}">${esc(e.note || '')}</td></tr>`).join('') || '<tr><td colspan="11">Nothing yet. Paper and live trades appear here as signals fire.</td></tr>';
+}
+
+function mt5StatusHtml(sum) {
+  if (!sum) return '';
+  const mode = sum.mode === 'live' ? '<span class="bad"><b>LIVE</b></span> — real orders will be sent for confirmed in-zone signals.'
+    : sum.mode === 'paper' ? '<span class="good"><b>PAPER</b></span> — trades are only logged, nothing is sent to MT5.'
+    : '<b>OFF</b> — signals only, no orders.';
+  const acc = sum.account ? ` Connected: account ${sum.account.login}, balance ${num(sum.account.balance, 2)} ${esc(sum.account.currency || '')} (${esc(sum.account.company || '')}).` : '';
+  const blocked = sum.liveBlockedDemo ? ' <span class="bad">Live is blocked right now because simulated prices are running.</span>' : '';
+  const err = sum.lastError ? `<br><span class="bad">${esc(sum.lastError)}</span>` : '';
+  return `${mode}${acc} Trades today: ${sum.today}.${blocked}${err}`;
+}
+
+function mt5Form(d) {
+  const s = d.settings;
+  const v = x => esc(x ?? '');
+  const checked = id => (!s.markets.length || s.markets.includes(id)) ? 'checked' : '';
+  return `<h2>MT5 auto-trade</h2>
+  <div class="warnbox"><b>Off by default.</b> Paper mode only writes down the trades it <i>would</i> send. Live mode sends real orders to the MT5 account below, at the signal's stop and first target, sized by your risk %. Signals come from exchange prices, so your broker's price differs a little — a trade is skipped if the broker price moved too far from the signal. <b>Test on a demo account first.</b> Settings stay on this computer in data/mt5.json; the password is never shown on screen.</div>
+  <div class="mtf">
+    <h3>Mode</h3>
+    <label>Auto-trade mode<select id="mtMode">
+      <option value="off" ${s.mode === 'off' ? 'selected' : ''}>Off — signals only</option>
+      <option value="paper" ${s.mode === 'paper' ? 'selected' : ''}>Paper — log only, no orders</option>
+      <option value="live" ${s.mode === 'live' ? 'selected' : ''}>Live — send real MT5 orders</option></select></label>
+    <label class="checkrow"><input type="checkbox" id="mtAck" ${s.liveConfirmed ? 'checked' : ''}> I understand live trading can lose money</label>
+    <h3>MT5 account — leave blank to use the MT5 terminal you already opened and logged into</h3>
+    <label class="wide">MT5 terminal path (terminal64.exe)<input id="mtPath" value="${v(s.terminalPath)}" placeholder="C:\\Program Files\\MetaTrader 5\\terminal64.exe"></label>
+    <label>Account login<input id="mtLogin" inputmode="numeric" value="${v(s.login)}" placeholder="12345678"></label>
+    <label>Password<input id="mtPass" type="password" autocomplete="off" placeholder="${s.passwordSet ? 'Saved on this computer — blank keeps it' : 'Your MT5 password'}"></label>
+    <label>Server<input id="mtServer" value="${v(s.server)}" placeholder="Broker-DemoServer"></label>
+    <label>Python executable (blank = auto)<input id="mtPython" value="${v(s.pythonExe)}" placeholder="blank = auto"></label>
+    <h3>Money and safety limits</h3>
+    <label>Risk per trade % (0 = use fixed lot, hard max 5)<input id="mtRisk" type="number" step="0.1" min="0" max="5" value="${s.riskPct}"></label>
+    <label>Fixed lot (when risk % is 0)<input id="mtFixed" type="number" step="0.01" min="0.01" value="${s.fixedLot}"></label>
+    <label>Minimum reward:risk<input id="mtRR" type="number" step="0.1" min="0.5" value="${s.minRR}"></label>
+    <label>Magic number (labels this terminal's trades)<input id="mtMagic" type="number" value="${s.magic}"></label>
+    <label>Max trades per day<input id="mtMaxTrades" type="number" min="1" value="${s.maxTradesPerDay}"></label>
+    <label>Max open positions (this terminal)<input id="mtMaxOpen" type="number" min="1" value="${s.maxOpenPositions}"></label>
+    <label>Skip if broker price differs by %<input id="mtGap" type="number" step="0.1" min="0" value="${s.maxPriceGapPct}"></label>
+    <label>Skip if spread above %<input id="mtSpread" type="number" step="0.01" min="0" value="${s.maxSpreadPct}"></label>
+    <label class="checkrow wide"><input type="checkbox" id="mtFlip" ${s.closeOnFlip ? 'checked' : ''}> Close this terminal's position when the direction flips</label>
+    <h3>Symbol names on your broker</h3>
+    <div class="wide symgrid">${d.markets.map(m => `<label>${m.id}<input class="mtSym" data-m="${m.id}" value="${esc(s.symbols?.[m.id] || m.mt5)}"></label>`).join('')}</div>
+    <h3>Markets allowed to trade (all ticked = every market)</h3>
+    <div class="wide mktgrid">${d.markets.map(m => `<label><input type="checkbox" class="mtMkt" data-m="${m.id}" ${checked(m.id)}>${m.id}</label>`).join('')}</div>
+  </div>
+  <div class="opts" style="margin-top:14px"><button data-mt="save">Save settings</button><button data-mt="test">Test MT5 connection</button><button data-mt="closeall">Close all terminal trades</button></div>
+  <div id="mt5Status">${mt5StatusHtml(d.summary)}</div>
+  <h2 style="margin-top:18px">Trade log</h2>
+  <div class="scroll"><table><thead><tr><th>Time<th>Market<th>Symbol<th>Side<th>Mode<th>Lot<th>Price<th>Stop<th>Target<th>Status<th>Note</thead><tbody id="mt5LogBody">${mt5Rows(d.executions)}</tbody></table></div>`;
+}
+
+async function loadMt5() {
+  try { mt5 = await (await fetch('api/mt5')).json(); } catch { /* the status line explains */ }
+}
+
+function collectMt5() {
+  const g = id => $(id)?.value ?? '';
+  const patch = {
+    mode: $('mtMode').value, liveConfirmed: $('mtAck').checked,
+    terminalPath: g('mtPath'), login: g('mtLogin'), password: g('mtPass'), server: g('mtServer'), pythonExe: g('mtPython'),
+    riskPct: g('mtRisk'), fixedLot: g('mtFixed'), minRR: g('mtRR'), magic: g('mtMagic'),
+    maxTradesPerDay: g('mtMaxTrades'), maxOpenPositions: g('mtMaxOpen'), maxPriceGapPct: g('mtGap'), maxSpreadPct: g('mtSpread'),
+    closeOnFlip: $('mtFlip').checked, symbols: {}, markets: [],
+  };
+  document.querySelectorAll('.mtSym').forEach(el => patch.symbols[el.dataset.m] = el.value);
+  document.querySelectorAll('.mtMkt').forEach(el => { if (el.checked) patch.markets.push(el.dataset.m); });
+  if (mt5 && patch.markets.length === mt5.markets.length) patch.markets = [];
+  return patch;
+}
+
+async function postMt5(pathName, body) {
+  const res = await fetch(pathName, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return res.json().catch(() => ({ error: 'bad reply from the terminal' }));
+}
+
+function rebuildMt5(note) {
+  if (dialog !== 'mt5' || !mt5) return;
+  $('dlgBody')._html = '';
+  $('dlgBody').innerHTML = mt5Form(mt5);
+  if (note && $('mt5Status')) $('mt5Status').innerHTML = note;
+}
+
+async function mt5Action(kind) {
+  const status = html => { if ($('mt5Status')) $('mt5Status').innerHTML = html; };
+  try {
+    if (kind === 'closeall') {
+      if (!confirm('Close every MT5 position opened by this terminal?')) return;
+      status('Closing…');
+      const r = await postMt5('api/mt5/closeall', {});
+      await loadMt5();
+      rebuildMt5(r.ok ? `<span class="good">Closed ${r.closed} position(s).</span>` : `<span class="bad">${esc(r.error || 'Could not close.')}</span>`);
+      return;
+    }
+    status('Saving…');
+    const saved = await postMt5('api/mt5/settings', collectMt5());
+    if (!saved.ok) return status(`<span class="bad">${esc(saved.error || 'Could not save.')}</span>`);
+    if (kind === 'test') {
+      status('Testing the connection to MT5…');
+      const r = await postMt5('api/mt5/test', {});
+      await loadMt5();
+      const note = r.ok
+        ? `<span class="good">Connected.</span> Account ${esc(r.account.login)}, balance ${num(r.account.balance, 2)} ${esc(r.account.currency || '')} at ${esc(r.account.company || '')}${r.account.trade_allowed ? '' : ' — <span class="bad">this account is not allowed to trade from here (check Algo Trading in MT5)</span>'}.`
+        : `<span class="bad">${esc(r.error || 'Connection failed.')}</span>`;
+      return rebuildMt5(note);
+    }
+    await loadMt5();
+    rebuildMt5('<span class="good">Settings saved on this computer.</span>');
+  } catch {
+    status('<span class="bad">Could not reach the terminal server. Is it still running?</span>');
+  }
+}
+
 function renderDialog() {
   if (dialog === 'signals') {
     const rows = S.signals.map(s => {
@@ -235,6 +355,18 @@ function renderDialog() {
     setHtml($('dlgBody'), `<h2>All markets</h2>
       <div class="opts"><button data-all="on">All alerts on</button><button data-all="off">All off</button><button data-zone aria-pressed="${zoneOnly}">Only alert when price is in the zone</button></div>
       <div class="scroll"><table class="mk"><thead><tr><th>Market<th>Price<th>Today<th>Direction<th>Score<th>Setup<th>Alerts</thead><tbody>${rows}</tbody></table></div>`);
+  } else if (dialog === 'mt5') {
+    if (!mt5) {
+      setHtml($('dlgBody'), '<h2>MT5 auto-trade</h2><p>Loading settings…</p>');
+      return;
+    }
+    if (!$('mtMode')) setHtml($('dlgBody'), mt5Form(mt5));
+    else { // the state tick must not rebuild the form while it is being filled in
+      const lb = $('mt5LogBody');
+      if (lb) lb.innerHTML = mt5Rows(mt5.executions);
+      const st = $('mt5Status');
+      if (st) st.innerHTML = mt5StatusHtml(S?.mt5);
+    }
   } else if (dialog?.m) {
     const t = S.tiles.find(x => x.m === dialog.m && x.tf === dialog.tf);
     const m = market(dialog.m);
@@ -272,6 +404,7 @@ function open(what) {
   if (what === 'help') setHtml($('dlgBody'), HELP);
   if (!$('dlg').open) $('dlg').showModal();
   renderDialog();
+  if (what === 'mt5') loadMt5().then(() => { if (dialog === 'mt5') renderDialog(); });
 }
 const openDetail = (m, tf) => {
   open({ m, tf });
@@ -284,8 +417,9 @@ const HELP = `<h2>How to read this</h2><dl class="help">
 <dt>Tabs</dt><dd>“Best” shows the five strongest setups in open markets, at most two from one group because those often move together. The list button on the left shows every market and lets you choose which ones alert you.</dd>
 <dt>Middle: each market on 5 timeframes</dt><dd>The strongest are on the right. The five dots are the checks: average price (VWAP), busiest price (POC), buyers against sellers, last 12 candles and order book. The box is the nearest order block, the white tag the busiest price. Click a tile for its chart.</dd>
 <dt>Right: one plan per market</dt><dd>Wait for price to reach the zone. SL is where the idea is wrong; T1 and T2 are the next levels ahead. The ring is a score, not a chance of winning.</dd>
-<dt>Prices</dt><dd>These come from exchange contracts that follow each market. Your broker's price will differ a little, so shift levels to match it. NASDAQ and SP500 show the QQQ and SPY funds' prices, not index points. Stocks only signal during New York's main session.</dd></dl>
-<p>Nothing here places orders. Test on a demo account first.</p>`;
+<dt>Prices</dt><dd>These come from exchange contracts that follow each market. Your broker's price will differ a little, so shift levels to match it. NASDAQ and SP500 show the QQQ and SPY funds' prices, not index points. Stocks only signal during New York's main session.</dd>
+<dt>MT5 auto-trade (bolt button, left rail)</dt><dd>Off by default. Paper mode only logs the trades it would send. Live mode sends real orders to your MT5 broker account for confirmed in-zone signals, at the signal stop and first target, sized by your risk %. Only the markets and symbol names you set there are used, with daily and open-position limits. Test on a demo account first.</dd></dl>
+<p>With MT5 live mode off, nothing here places orders.</p>`;
 
 $('btnSignals').onclick = () => {
   $('sigCount').hidden = true;
@@ -293,9 +427,12 @@ $('btnSignals').onclick = () => {
   open('signals');
 };
 $('btnMarkets').onclick = () => open('markets');
+$('btnMt5').onclick = () => open('mt5');
+$('mt5chip').onclick = () => open('mt5');
 $('dlgBody').onclick = e => {
   const d = e.target.closest('button')?.dataset;
   if (!d) return;
+  if (d.mt) { void mt5Action(d.mt); return; }
   if (d.go) {
     $('dlg').close();
     return setView(d.go);
@@ -399,6 +536,12 @@ function renderBar() {
   $('nAll').textContent = pool.length;
   $('nUp').textContent = $('cUp').textContent = up;
   $('nDn').textContent = $('cDn').textContent = pool.length - up;
+  const mt5chip = $('mt5chip');
+  if (S.mt5) {
+    mt5chip.className = `chip mt5 ${S.mt5.mode}`;
+    mt5chip.textContent = S.mt5.mode === 'live' ? 'MT5 LIVE' : S.mt5.mode === 'paper' ? 'MT5 PAPER' : 'MT5 off';
+    mt5chip.title = S.mt5.liveBlockedDemo ? 'Live MT5 is blocked while simulated prices run' : `MT5 auto-trade: ${S.mt5.mode} · ${S.mt5.today} trade(s) today`;
+  }
   $('demo').hidden = !S.demo;
   $('session').textContent = S.sessions.length ? S.sessions.join(' + ') : 'Quiet hours';
   const live = S.all.filter(m => m.status === 'live').length;
@@ -444,11 +587,22 @@ async function loadLanes() {
 }
 
 let es = null;
+function onMt5Exec(r) {
+  const el = document.createElement('button');
+  el.onclick = () => open('mt5');
+  el.className = cls(r.side);
+  el.textContent = `MT5 ${r.status}: ${r.market} ${r.side > 0 ? 'buy' : r.side < 0 ? 'sell' : ''}${r.lots ? ` ${r.lots} lot` : ''}${r.mode === 'paper' ? ' (paper)' : ''}`;
+  $('toasts').append(el);
+  setTimeout(() => el.remove(), 15000);
+  loadMt5().then(() => { if (dialog === 'mt5') renderDialog(); });
+}
+
 function connect() {
   es?.close();
   es = new EventSource(`api/stream?view=${view}`);
   es.addEventListener('state', onState);
   es.addEventListener('signal', e => S && onSignal(JSON.parse(e.data)));
+  es.addEventListener('mt5exec', e => onMt5Exec(JSON.parse(e.data)));
 }
 function setView(v) {
   view = v;

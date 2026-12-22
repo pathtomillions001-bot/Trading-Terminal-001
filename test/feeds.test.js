@@ -108,7 +108,8 @@ test('one market’s volume never changes another’s reading; the server serves
   const url = `http://127.0.0.1:${server.address().port}`;
   assert.equal((await fetch(`${url}/`)).status, 200);
   assert.equal((await fetch(`${url}/..%2fpackage.json`)).status, 404);
-  assert.equal((await fetch(`${url}/`, { method: 'POST' })).status, 405);
+  assert.equal((await fetch(`${url}/`, { method: 'POST' })).status, 404);
+  assert.equal((await fetch(`${url}/api/mt5/settings`, { method: 'POST' })).status, 503); // no MT5 manager in this test
   assert.equal((await (await fetch(`${url}/api/lanes?view=metals`)).json()).length, 4);
   server.close();
 });

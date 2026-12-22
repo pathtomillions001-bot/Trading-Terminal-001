@@ -8,8 +8,8 @@
  * 'futures' (metals and energy) | 'index' | 'stock' (New York's main session only). The contracts
  * themselves trade 24/7, but moves while the real market is shut are thin.
  */
-const market = (group, id, short, name, decimals, hours, binance, bybit) => ({
-  group, id, short, name, decimals, hours,
+const market = (group, id, short, name, decimals, hours, binance, bybit, mt5 = null) => ({
+  group, id, short, name, decimals, hours, mt5: mt5 || id,
   sources: [{ exchange: 'binance', symbol: binance }, { exchange: 'bybit', symbol: bybit }].filter(s => s.symbol),
 });
 
@@ -33,8 +33,8 @@ export const MARKETS = [
   market('energy', 'USOIL', 'WTI', 'WTI crude oil', 2, 'futures', 'CLUSDT', 'CLUSDT'),
   market('energy', 'UKOIL', 'BRENT', 'Brent crude oil', 2, 'futures', 'BZUSDT', 'BZUSDT'),
   market('energy', 'NATGAS', 'GAS', 'Natural gas', 3, 'futures', 'NATGASUSDT', 'NATGASUSDT'),
-  market('indices', 'SP500', 'SPX', 'S&P 500 (SPY price)', 2, 'index', 'SPYUSDT', 'SPYUSDT'),
-  market('indices', 'NASDAQ', 'NAS', 'Nasdaq 100 (QQQ price)', 2, 'index', 'QQQUSDT', 'QQQUSDT'),
+  market('indices', 'SP500', 'SPX', 'S&P 500 (SPY price)', 2, 'index', 'SPYUSDT', 'SPYUSDT', 'SPX500'),
+  market('indices', 'NASDAQ', 'NAS', 'Nasdaq 100 (QQQ price)', 2, 'index', 'QQQUSDT', 'QQQUSDT', 'USTEC'),
   market('crypto', 'BTCUSD', 'BTC', 'Bitcoin', 1, 'always', 'BTCUSDT', 'BTCUSDT'),
   market('crypto', 'ETHUSD', 'ETH', 'Ethereum', 2, 'always', 'ETHUSDT', 'ETHUSDT'),
   market('crypto', 'SOLUSD', 'SOL', 'Solana', 2, 'always', 'SOLUSDT', 'SOLUSDT'),

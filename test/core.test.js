@@ -46,6 +46,7 @@ test('the market list is consistent', () => {
   for (const m of MARKETS) {
     assert.ok(GROUPS.some(g => g.id === m.group), m.id);
     assert.ok(m.sources.length && !GROUPS.some(g => g.id === m.id), m.id);
+    assert.ok(m.mt5, `${m.id} needs its MT5 broker symbol`);
   }
 });
 

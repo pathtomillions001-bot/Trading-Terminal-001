@@ -2,6 +2,7 @@ import { setNow } from './clock.js';
 import { createServer } from './server.js';
 import { SimFeed } from './feeds/sim.js';
 import { Store } from './store.js';
+import { MT5Manager } from './mt5.js';
 import { Terminal } from './terminal.js';
 import { DAY, dayStart, tradingDay } from './time.js';
 
@@ -18,7 +19,9 @@ if (demo) {
 
 // demo signals are made up, so they never touch the real results file
 const store = new Store(demo ? ':memory:' : 'data/terminal.db');
-const terminal = new Terminal({ store, demo, makeFeed: demo ? m => new SimFeed(m.id) : null });
+const mt5 = new MT5Manager({ demo });
+const terminal = new Terminal({ store, demo, mt5, executeSignal: s => { mt5.handle(s); }, makeFeed: demo ? m => new SimFeed(m.id) : null });
+if (mt5.effectiveMode() !== 'off') console.log(`MT5 auto-trade: ${mt5.effectiveMode().toUpperCase()} (set in the MT5 panel; off = signals only)`);
 const server = createServer(terminal);
 
 server.on('error', err => {
@@ -31,6 +34,7 @@ server.listen(port, host, () => {
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     terminal.stop();
+    mt5.shutdown();
     server.dropClients();
     server.close();
     store.close();

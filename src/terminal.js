@@ -20,8 +20,10 @@ async function inBatches(list, size, fn) {
  * the full detail is only built for that; every market always comes along as one short row.
  */
 export class Terminal {
-  constructor({ store, demo = false, makeFeed = null, markets = MARKETS }) {
+  constructor({ store, demo = false, makeFeed = null, markets = MARKETS, mt5 = null, executeSignal = null }) {
     this.demo = demo;
+    this.mt5 = mt5;
+    this.executeSignal = executeSignal;
     this.store = store;
     this.markets = markets.map(m => new Market(m, { makeFeed }));
     this.signals = new SignalLog(store);
@@ -65,6 +67,7 @@ export class Terminal {
       demo: this.demo, now, sessions: activeSessions(now), dayStart: lanes?.day ?? null, slot: lanes?.slot ?? 0,
       groups: GROUPS, best: this.best.ids, all: this.markets.map(m => this.row(m)),
       signals: this.store.recentSignals(), tally: this.store.tally(),
+      mt5: this.mt5?.summary() ?? null,
     };
     this.onState?.();
   }
