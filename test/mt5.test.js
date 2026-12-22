@@ -119,6 +119,12 @@ test('live: refuses a second position in the same symbol', async () => {
   assert.match(m.executions.at(-1).note, /already open/);
 });
 
+test('bridge reads the minimum stop distance from trade_stops_level, not the missing stops_level', () => {
+  const src = fs.readFileSync(new URL('../bridge/mt5_bridge.py', import.meta.url), 'utf8');
+  assert.match(src, /trade_stops_level/);
+  assert.doesNotMatch(src, /info\.stops_level/); // direct attribute access crashed live orders on JustMarkets
+});
+
 test('flip can close (paper records what live would do)', async () => {
   const m = tmpManager({ transport: new FakeBridge() });
   m.save({ mode: 'paper', closeOnFlip: true });
