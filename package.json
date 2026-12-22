@@ -1,0 +1,20 @@
+{
+  "name": "trading-terminal-001",
+  "version": "0.1.0",
+  "description": "Order-flow and order-block terminal for forex, metals, energy, indices, crypto and stocks. Optional MT5 auto-trading, off by default.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "check": "node scripts/check-feeds.js",
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "demo": "node --disable-warning=ExperimentalWarning src/index.js --demo",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "check-mt5": "node --disable-warning=ExperimentalWarning scripts/check-mt5.js"
+  },
+  "devDependencies": {
+    "ws": "^8.18.0"
+  }
+}

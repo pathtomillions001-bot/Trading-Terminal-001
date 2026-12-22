@@ -1,0 +1,9 @@
+node_modules/
+data/
+.env
+*.log
+# portable-drive extras and MT5 secrets: settings (incl. any password) never enter git
+/node/
+/python/
+bridge/__pycache__/
+*.pyc
