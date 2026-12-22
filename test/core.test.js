@@ -5,7 +5,9 @@ import { buildSetup } from '../src/engine/setup.js';
 import { Series } from '../src/series.js';
 import { SignalLog } from '../src/signals.js';
 import { Store } from '../src/store.js';
-import { dayStart, realMarketOpen } from '../src/time.js';
+import { Market } from '../src/market.js';
+import { MARKETS, GROUPS } from '../src/config.js';
+import { dayStart, realMarketOpen, tradingDay, usCashOpen } from '../src/time.js';
 
 const bar = (t, o, h, l, c, v = 1) => ({ t, o, h, l, c, v, b: v / 2, s: v / 2 });
 
@@ -21,6 +23,38 @@ test('weekend and daily break', () => {
   assert.equal(realMarketOpen('always', Date.UTC(2026, 11, 19, 12)), true);
   assert.equal(realMarketOpen('metal', Date.UTC(2026, 11, 21, 22, 30)), false);
   assert.equal(realMarketOpen('fx', Date.UTC(2026, 11, 21, 22, 30)), true);
+});
+
+test('stock hours: main session only, holidays and early closes', () => {
+  const at = (y, m, d, h, min = 0) => Date.UTC(y, m - 1, d, h, min);
+  assert.equal(realMarketOpen('stock', at(2026, 12, 22, 14, 29)), false);
+  assert.equal(realMarketOpen('stock', at(2026, 12, 22, 14, 30)), true);
+  assert.equal(usCashOpen(at(2026, 12, 25, 16)), false); // Christmas
+  assert.equal(usCashOpen(at(2026, 12, 24, 17, 59)), true);
+  assert.equal(usCashOpen(at(2026, 12, 24, 18)), false); // 13:00 close
+  // published NYSE holidays, including ones moved off a weekend
+  for (const [m, d] of [[1, 1], [1, 18], [2, 15], [3, 26], [5, 31], [6, 18], [7, 5], [9, 6], [11, 25], [12, 24]]) {
+    assert.equal(tradingDay('index', at(2027, m, d, 16)), false, `2027-${m}-${d}`);
+  }
+  assert.equal(tradingDay('stock', at(2027, 12, 31, 16)), true);
+  assert.equal(tradingDay('fx', at(2026, 11, 26, 16)), true); // Thanksgiving: forex trades
+  assert.equal(tradingDay('futures', at(2026, 4, 3, 16)), false); // Good Friday
+});
+
+test('the market list is consistent', () => {
+  assert.equal(new Set(MARKETS.map(m => m.id)).size, MARKETS.length);
+  for (const m of MARKETS) {
+    assert.ok(GROUPS.some(g => g.id === m.group), m.id);
+    assert.ok(m.sources.length && !GROUPS.some(g => g.id === m.id), m.id);
+  }
+});
+
+test('after a dropped connection only the missed candles are fetched', async () => {
+  const m = new Market(MARKETS[0]);
+  const asked = {};
+  m.feed = { klines: async (min, n) => { asked[min] = n; return []; } };
+  await m.refresh(600e3);
+  assert.deepEqual(asked, { 1: 13, 5: 5, 15: 4, 30: 4, 60: 4, 240: 4 });
 });
 
 test('exchange candles without a side split keep the split seen live', () => {
@@ -83,8 +117,9 @@ test('a signal must hold for a minute, then stays quiet', () => {
   assert.equal(log.evaluate(market, view, T).length, 0);
   assert.equal(log.evaluate(market, view, T + 60e3).length, 1);
   assert.equal(log.evaluate(market, view, T + 120e3).length, 0);
-  view.open = false;
+  view.quiet = true; // no recent trades: the price on screen may be old
   assert.equal(log.evaluate(market, view, T + 3600e3).length, 0);
+  assert.equal(log.evaluate(market, view, T + 3660e3).length, 0);
 });
 
 test('results: stop wins a tie, target counts, a gap in the data is not guessed', () => {

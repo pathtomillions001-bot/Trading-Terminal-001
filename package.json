@@ -1,7 +1,7 @@
 {
   "name": "trading-terminal-001",
   "version": "0.1.0",
-  "description": "Order-flow and order-block terminal for XAUUSD, BTCUSD, EURUSD and Nasdaq. Never places trades.",
+  "description": "Order-flow and order-block terminal for forex, metals, energy, indices, crypto and stocks. Never places trades.",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.13" },

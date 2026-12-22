@@ -1,5 +1,26 @@
 /** Shared REST and WebSocket plumbing: timeouts, one socket per stream, reconnect with back-off. */
+const MAX_PARALLEL = 6;
+const hosts = new Map();
+
+/** A few requests at a time per exchange. If it says we ask too much, everything to it waits. */
 export async function getJson(url, timeoutMs = 10000) {
+  const { host } = new URL(url);
+  if (!hosts.has(host)) hosts.set(host, { active: 0, queue: [], until: 0 });
+  const h = hosts.get(host);
+  if (h.active >= MAX_PARALLEL) await new Promise(r => h.queue.push(r));
+  else h.active++;
+  try {
+    const left = h.until - Date.now();
+    if (left > 0) throw new Error(`${host}: asked us to slow down, waiting ${Math.ceil(left / 1000)}s`);
+    return await request(url, timeoutMs, h);
+  } finally {
+    const next = h.queue.shift();
+    if (next) next(); // hands over this place in line
+    else h.active--;
+  }
+}
+
+async function request(url, timeoutMs, h) {
   let res;
   try {
     res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -8,6 +29,7 @@ export async function getJson(url, timeoutMs = 10000) {
     throw new Error(`${new URL(url).host}: ${why}`);
   }
   if (!res.ok) {
+    if (res.status === 429 || res.status === 418) h.until = Date.now() + 1000 * (Number(res.headers.get('retry-after')) || 60);
     const body = (await res.text().catch(() => '')).slice(0, 120);
     const blocked = res.status === 451 || res.status === 403 ? ' (blocked from this location)' : '';
     throw new Error(`${new URL(url).host}: HTTP ${res.status}${blocked} ${body}`.trim());

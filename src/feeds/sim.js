@@ -2,10 +2,30 @@ import { now } from '../clock.js';
 
 /** Made-up market for the demo. Same interface as the real feeds. Prices are NOT real. */
 const BASE = {
-  XAUUSD: { price: 3656, vol: 0.011, size: 6, tick: 0.01, seed: 11 },
-  BTCUSD: { price: 84500, vol: 0.026, size: 0.8, tick: 0.1, seed: 29 },
   EURUSD: { price: 1.0665, vol: 0.0048, size: 9000, tick: 0.00001, seed: 47 },
+  GBPUSD: { price: 1.302, vol: 0.0055, size: 7000, tick: 0.00001, seed: 137 },
+  USDJPY: { price: 158.4, vol: 0.006, size: 8000, tick: 0.001, seed: 174 },
+  XAUUSD: { price: 3656, vol: 0.011, size: 6, tick: 0.01, seed: 11 },
+  XAGUSD: { price: 45.2, vol: 0.02, size: 300, tick: 0.001, seed: 248 },
+  XPTUSD: { price: 1540, vol: 0.018, size: 9, tick: 0.01, seed: 285 },
+  COPPER: { price: 5.12, vol: 0.014, size: 3000, tick: 0.0001, seed: 322 },
+  USOIL: { price: 82.8, vol: 0.022, size: 150, tick: 0.01, seed: 359 },
+  UKOIL: { price: 86.4, vol: 0.021, size: 150, tick: 0.01, seed: 396 },
+  NATGAS: { price: 3.92, vol: 0.035, size: 2500, tick: 0.001, seed: 433 },
+  SP500: { price: 724, vol: 0.009, size: 25, tick: 0.01, seed: 470 },
   NASDAQ: { price: 612, vol: 0.013, size: 30, tick: 0.01, seed: 8 },
+  BTCUSD: { price: 84500, vol: 0.026, size: 0.8, tick: 0.1, seed: 29 },
+  ETHUSD: { price: 2860, vol: 0.034, size: 14, tick: 0.01, seed: 581 },
+  SOLUSD: { price: 131, vol: 0.04, size: 260, tick: 0.01, seed: 618 },
+  XRPUSD: { price: 1.94, vol: 0.038, size: 18000, tick: 0.0001, seed: 655 },
+  BNBUSD: { price: 842, vol: 0.025, size: 30, tick: 0.01, seed: 692 },
+  NVDA: { price: 177, vol: 0.024, size: 160, tick: 0.01, seed: 729 },
+  TSLA: { price: 402, vol: 0.034, size: 70, tick: 0.01, seed: 766 },
+  AAPL: { price: 268, vol: 0.014, size: 80, tick: 0.01, seed: 803 },
+  AMZN: { price: 226, vol: 0.018, size: 80, tick: 0.01, seed: 840 },
+  META: { price: 604, vol: 0.02, size: 40, tick: 0.01, seed: 877 },
+  GOOGL: { price: 298, vol: 0.018, size: 90, tick: 0.01, seed: 914 },
+  COIN: { price: 246, vol: 0.042, size: 60, tick: 0.01, seed: 951 },
 };
 const MIN = 60e3;
 
@@ -58,6 +78,11 @@ export class SimFeed {
     }
     this.minutes = bars;
     this.price = p;
+  }
+
+  /** The minutes behind the history are not needed once the candles are made. */
+  release() {
+    this.minutes = null;
   }
 
   async stats() {

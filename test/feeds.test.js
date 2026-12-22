@@ -3,6 +3,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { WebSocketServer } from 'ws';
 import { BinanceFeed } from '../src/feeds/binance.js';
+import { getJson } from '../src/feeds/base.js';
 import { BybitFeed } from '../src/feeds/bybit.js';
 import { pickSource } from '../src/feeds/index.js';
 import { SimFeed } from '../src/feeds/sim.js';
@@ -94,8 +95,12 @@ test('one market’s volume never changes another’s reading; the server serves
     return t;
   };
   const [a, b] = [await run(1), await run(1000)];
-  assert.equal(a.state.tiles.length, 20);
-  const strengths = t => t.state.tiles.filter(x => x.m === 'XAUUSD').map(x => x.strength);
+  assert.equal(a.view('best').tiles.length, 25);
+  const groups = a.best.ids.map(id => a.markets.find(m => m.cfg.id === id).cfg.group);
+  for (const g of groups) assert.ok(groups.filter(x => x === g).length <= 2);
+  assert.equal(a.view('stocks').markets.length, 7);
+  assert.equal(a.state.all.length, 24);
+  const strengths = t => t.view('XAUUSD').tiles.map(x => x.strength);
   assert.deepEqual(strengths(a), strengths(b));
 
   const server = createServer(a);
@@ -104,6 +109,28 @@ test('one market’s volume never changes another’s reading; the server serves
   assert.equal((await fetch(`${url}/`)).status, 200);
   assert.equal((await fetch(`${url}/..%2fpackage.json`)).status, 404);
   assert.equal((await fetch(`${url}/`, { method: 'POST' })).status, 405);
-  assert.equal((await (await fetch(`${url}/api/lanes`)).json()).length, 4);
+  assert.equal((await (await fetch(`${url}/api/lanes?view=metals`)).json()).length, 4);
+  server.close();
+});
+
+test('few requests at once, and a pause when the exchange says slow down', async () => {
+  let now = 0;
+  let most = 0;
+  let hits = 0;
+  let limit = false;
+  const server = http.createServer((q, r) => {
+    hits++;
+    most = Math.max(most, ++now);
+    setTimeout(() => { now--; r.writeHead(limit ? 429 : 200, { 'retry-after': '5' }); r.end('{}'); }, 10);
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  await Promise.all(Array.from({ length: 30 }, () => getJson(url)));
+  assert.equal(hits, 30);
+  assert.equal(most, 6);
+  limit = true;
+  await assert.rejects(getJson(url), /429/);
+  await assert.rejects(getJson(url), /slow down/);
+  assert.equal(hits, 31);
   server.close();
 });

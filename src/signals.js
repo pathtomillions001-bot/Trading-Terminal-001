@@ -23,7 +23,7 @@ export class SignalLog {
     const { setup, frames, open } = view;
     const strong = Math.abs(setup.bias) >= STRONG;
     const fastAgrees = frames.some(f => f.min <= 15 && f.side === setup.side && f.strength >= 50);
-    const live = market.status.state === 'live' && open;
+    const live = market.status.state === 'live' && open && !view.quiet;
     const last = this.side.get(id);
     const now_ = {
       IN_ZONE: live && strong && fastAgrees && setup.state === 'IN_ZONE',

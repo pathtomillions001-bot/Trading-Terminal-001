@@ -1,42 +1,43 @@
-/** Can this computer reach free live data for all four markets? Reads public data only. */
-import { MARKETS } from '../src/config.js';
+/** Can this computer reach free live data for every market? Reads public data only. */
+import { GROUPS, MARKETS } from '../src/config.js';
 import { pickSource, probeSources } from '../src/feeds/index.js';
 
-const LISTEN = 15000;
+const LISTEN = 20000;
 
 function listen(feed) {
   return new Promise(resolve => {
-    let trades = 0;
-    let book = 0;
-    let buy = 0;
-    feed.connect({ onTrade: t => { trades++; if (t.side > 0) buy++; }, onBook: v => v !== null && book++, onState: () => {} });
+    const got = { trades: 0, book: 0 };
+    feed.connect({ onTrade: () => got.trades++, onBook: v => v !== null && got.book++, onState: () => {} });
     setTimeout(() => {
       feed.close();
-      resolve({ trades, book, buy });
+      resolve(got);
     }, LISTEN);
   });
 }
 
-console.log(`Checking free market data (about ${LISTEN / 1000 + 5} seconds)…\n`);
+console.log(`Checking free live data for ${MARKETS.length} markets (about a minute)…`);
 const results = await Promise.all(MARKETS.map(async m => {
   const probes = await probeSources(m);
   const best = pickSource(probes);
-  const live = await Promise.all(probes.map(p => (p.ok ? listen(p.feed) : null)));
-  return { m, probes, best, live };
+  return { m, probes, best, live: best && await listen(best.feed) };
 }));
 
 let good = 0;
-for (const { m, probes, best, live } of results) {
-  console.log(m.id);
-  let ok = false;
-  probes.forEach((p, i) => {
-    if (!p.ok) return console.log(`  ✗ ${p.feed.label}: ${p.error}`);
-    const l = live[i];
-    const works = l.trades > 0 && l.book > 0;
-    if (p === best && works) ok = true;
-    console.log(`  ${works ? '✓' : '✗'} ${p.feed.label}: price ${p.price}, $${(p.turnover / 1e6).toFixed(1)}M in 24h, ${p.days >= 40 ? '40+' : p.days} days old, ${l.trades} trades (${l.buy} buys) and ${l.book} book updates${p === best ? '  ← will be used' : ''}`);
-  });
-  if (ok) good++;
+let quiet = 0;
+for (const g of GROUPS) {
+  console.log(`\n${g.name}`);
+  for (const { m, probes, best, live } of results.filter(r => r.m.group === g.id)) {
+    const id = m.id.padEnd(8);
+    if (!best) {
+      console.log(`  ✗ ${id} ${probes.map(p => p.error || `${p.feed.label}: no trading`).join(' · ')}`);
+      continue;
+    }
+    const works = live.book > 0; // no trades for 20 seconds is normal in a slow market
+    if (works) good++;
+    if (works && !live.trades) quiet++;
+    const other = probes.filter(p => p !== best && !p.ok).map(p => ` (${p.error})`).join('');
+    console.log(`  ${works ? '✓' : '✗'} ${id} ${best.feed.label}: ${best.price}, $${(best.turnover / 1e6).toFixed(1)}M a day, ${best.days >= 40 ? '40+' : best.days} days of history, ${live.trades} trades, ${live.book} book updates${other}`);
+  }
 }
-console.log(`\n${good} of ${MARKETS.length} markets ready.${good === MARKETS.length ? ' Run: npm start' : ' A quiet market can show 0 trades, so run this again on a weekday before worrying.'}`);
+console.log(`\n${good} of ${MARKETS.length} markets ready.${quiet ? ` ${quiet} had no trades while checking.` : ''}${good ? ' Run: npm start' : ''}`);
 process.exit(good === MARKETS.length ? 0 : 1);

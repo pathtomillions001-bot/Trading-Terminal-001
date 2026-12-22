@@ -7,8 +7,9 @@ const pct = v => (v == null ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math
 const cls = s => (s > 0 ? 'up' : s < 0 ? 'dn' : 'flat');
 const RERANK_MS = 5000; // tiles swap places at most this often, so the eye can follow
 
-const f = { market: '', side: 0, tf: '', sort: 'strength' };
+const f = { side: 0, tf: '', sort: 'strength' };
 let S = null;
+let view = localStorage.getItem('view') || 'best'; // 'best', a group id or a market id
 let lanes = [];
 let lanesKey = '';
 let order = [];
@@ -19,6 +20,7 @@ const tileEls = new Map();
 const cardEls = new Map();
 
 const market = id => S.markets.find(m => m.id === id);
+const info = id => S.all.find(m => m.id === id);
 const setHtml = (el, html) => {
   if (el._html !== html) {
     el._html = html;
@@ -63,7 +65,7 @@ function layout(W, H, list) {
 }
 
 function filtered() {
-  return S.tiles.filter(t => (!f.market || t.m === f.market) && (!f.tf || t.tf === f.tf) && (!f.side || t.group === f.side));
+  return S.tiles.filter(t => (!f.tf || t.tf === f.tf) && (!f.side || t.group === f.side));
 }
 
 const SORTS = {
@@ -173,7 +175,7 @@ function cardHtml(m) {
 
 function renderCards(tiles) {
   const box = $('cards');
-  const list = S.markets.filter(m => (!f.market || m.id === f.market) && (!f.side || !m.ready || m.group === f.side))
+  const list = S.markets.filter(m => (!f.side || !m.ready || m.group === f.side))
     .sort((a, b) => (b.ready ? b.group : -2) - (a.ready ? a.group : -2) || (b.setup?.score ?? 0) - (a.setup?.score ?? 0));
   for (const [id, el] of cardEls) {
     if (!list.some(m => m.id === id)) {
@@ -203,7 +205,7 @@ function renderCards(tiles) {
     const z = m.setup.zone;
     drawChart(cc.firstChild, m.chart, { side: m.group, zones: z ? [{ ...z, side: m.setup.side, text: `${z.tf} OB` }] : [], tags: planTags(m), fmt: v => num(v, m.decimals) });
     const best = tiles.rects.filter(r => r.m === m.id && r.group === m.group).sort((a, b) => b.r - a.r)[0];
-    if (best) links.push({ side: m.group, x0: best.r, y0: best.cy, x1: box.offsetLeft, y1: el.offsetTop + el.offsetHeight / 2 });
+    if (best) links.push({ side: m.group, x0: best.r, y0: best.cy, x1: box.offsetLeft, y1: box.offsetTop + Math.min(box.clientHeight - 12, Math.max(12, el.offsetTop + el.offsetHeight / 2 - box.scrollTop)) });
   });
   return links;
 }
@@ -217,18 +219,26 @@ const clock = ms => new Date(ms).toLocaleString([], { month: 'short', day: 'nume
 function renderDialog() {
   if (dialog === 'signals') {
     const rows = S.signals.map(s => {
-      const m = market(s.market);
-      const n = v => num(v, m?.decimals ?? 2);
+      const n = v => num(v, info(s.market)?.decimals ?? 2);
       return `<tr class="${cls(s.side)}"><td>${clock(s.at)}</td><td><b>${esc(s.market)}</b></td><td>${s.side > 0 ? 'Buy' : 'Sell'} side</td><td>${TYPE[s.type] || ''}</td><td>${n(s.price)}</td><td>${n(s.stop)}</td><td>${n(s.t1)}</td><td>${RESULT[s.result] || ''}</td></tr>`;
     }).join('');
     const tally = S.tally.map(t => `<span><b>${esc(t.market)}</b> ${t.target} target · ${t.stop} stopped · ${t.open} running</span>`).join('');
     setHtml($('dlgBody'), `<h2>Signals and results</h2><div class="tally">${tally || 'No “in zone” signals yet.'}</div>
       <div class="scroll"><table><thead><tr><th>Time<th>Market<th>Side<th>Signal<th>Price<th>Stop<th>Target 1<th>Result</thead><tbody>${rows || '<tr><td colspan="8">Nothing yet. A signal must hold for one minute before it is logged.</td></tr>'}</tbody></table></div>
       <p>Results are before trading costs. Judge a market only after 50 or more finished signals.</p>`);
+  } else if (dialog === 'markets') {
+    const rows = S.groups.map(g => `<tr class="gh"><th colspan="7">${g.name}</th></tr>${S.all.filter(m => m.group === g.id).map(m => `<tr class="${cls(m.side)}">
+      <td><button class="go" data-go="${m.id}"><b>${m.id}</b> <small>${esc(m.name)}</small></button></td>
+      ${m.ready ? `<td>${num(m.price, m.decimals)}</td><td class="${cls(m.chg)} c">${pct(m.chg)}</td><td class="c">${m.side > 0 ? 'Bullish' : m.side < 0 ? 'Bearish' : 'Mixed'}</td><td>${m.score}</td><td>${rowState(m)}</td>`
+    : `<td></td><td>${m.status === 'down' ? 'Not connected' : 'Loading'}</td><td></td><td></td><td></td>`}
+      <td><button class="bell" data-bell="${m.id}" aria-pressed="${!muted.has(m.id)}" aria-label="Alerts for ${m.id}">${muted.has(m.id) ? 'Off' : 'On'}</button></td></tr>`).join('')}`).join('');
+    setHtml($('dlgBody'), `<h2>All markets</h2>
+      <div class="opts"><button data-all="on">All alerts on</button><button data-all="off">All off</button><button data-zone aria-pressed="${zoneOnly}">Only alert when price is in the zone</button></div>
+      <div class="scroll"><table class="mk"><thead><tr><th>Market<th>Price<th>Today<th>Direction<th>Score<th>Setup<th>Alerts</thead><tbody>${rows}</tbody></table></div>`);
   } else if (dialog?.m) {
     const t = S.tiles.find(x => x.m === dialog.m && x.tf === dialog.tf);
     const m = market(dialog.m);
-    if (!t) return;
+    if (!t || !m) return;
     if (!$('dChart')) {
       $('dlgBody')._html = '';
       $('dlgBody').innerHTML = '<h2 id="dTitle"></h2><canvas id="dChart"></canvas><div id="dChecks"></div>';
@@ -253,6 +263,8 @@ async function loadDetail() {
   }
 }
 
+const rowState = m => (m.open ? '' : 'Closed · ') + ({ MIXED: 'No trade', NO_ZONE: 'No zone nearby', WAIT: `Wait, ${m.distPct}% away`, NEAR: 'Near zone', IN_ZONE: 'In zone' })[m.state];
+
 function open(what) {
   dialog = what;
   $('dlgBody')._html = '';
@@ -268,16 +280,32 @@ const openDetail = (m, tf) => {
 setInterval(loadDetail, 5000);
 
 const HELP = `<h2>How to read this</h2><dl class="help">
-<dt>Left: today against the past</dt><dd>White lines are today, from the 17:00 New York open. Coloured lines are the same hours of the last 30 trading days. 1× is one average daily range, so all four markets share one scale.</dd>
-<dt>Middle: 4 markets × 5 timeframes</dt><dd>The strongest are on the right. The five dots are the checks: average price (VWAP), busiest price (POC), buyers against sellers, last 12 candles and order book. The box is the nearest order block, the white tag the busiest price. Click a tile for its chart.</dd>
+<dt>Left: today against the past</dt><dd>White lines are today, from the 17:00 New York open. Coloured lines are the same hours of the last 30 trading days. 1× is one average daily range, so all markets share one scale.</dd>
+<dt>Tabs</dt><dd>“Best” shows the five strongest setups in open markets, at most two from one group because those often move together. The list button on the left shows every market and lets you choose which ones alert you.</dd>
+<dt>Middle: each market on 5 timeframes</dt><dd>The strongest are on the right. The five dots are the checks: average price (VWAP), busiest price (POC), buyers against sellers, last 12 candles and order book. The box is the nearest order block, the white tag the busiest price. Click a tile for its chart.</dd>
 <dt>Right: one plan per market</dt><dd>Wait for price to reach the zone. SL is where the idea is wrong; T1 and T2 are the next levels ahead. The ring is a score, not a chance of winning.</dd>
-<dt>Prices</dt><dd>These come from exchange contracts that follow each market. Your broker's price will differ a little, so shift levels to match it. NASDAQ shows the QQQ fund's price, not NAS100 points.</dd></dl>
+<dt>Prices</dt><dd>These come from exchange contracts that follow each market. Your broker's price will differ a little, so shift levels to match it. NASDAQ and SP500 show the QQQ and SPY funds' prices, not index points. Stocks only signal during New York's main session.</dd></dl>
 <p>Nothing here places orders. Test on a demo account first.</p>`;
 
 $('btnSignals').onclick = () => {
   $('sigCount').hidden = true;
   $('sigCount').textContent = '';
   open('signals');
+};
+$('btnMarkets').onclick = () => open('markets');
+$('dlgBody').onclick = e => {
+  const d = e.target.closest('button')?.dataset;
+  if (!d) return;
+  if (d.go) {
+    $('dlg').close();
+    return setView(d.go);
+  }
+  if (d.bell) muted.has(d.bell) ? muted.delete(d.bell) : muted.add(d.bell);
+  if (d.all) S.all.forEach(m => (d.all === 'on' ? muted.delete(m.id) : muted.add(m.id)));
+  if ('zone' in d) zoneOnly = !zoneOnly;
+  localStorage.setItem('muted', JSON.stringify([...muted]));
+  localStorage.setItem('zoneOnly', zoneOnly ? '1' : '0');
+  renderDialog();
 };
 $('btnHelp').onclick = () => open('help');
 $('dlgClose').onclick = () => $('dlg').close();
@@ -286,6 +314,8 @@ $('dlg').onclose = () => { dialog = null; };
 
 /* ---- alerts ---- */
 
+const muted = new Set(JSON.parse(localStorage.getItem('muted') || '[]'));
+let zoneOnly = localStorage.getItem('zoneOnly') !== '0';
 let alertsOn = localStorage.getItem('alerts') === '1';
 let audio = null;
 function beep(side) {
@@ -316,9 +346,11 @@ $('btnAlerts').onclick = async () => {
 showAlerts();
 
 function onSignal(s) {
-  const m = market(s.market);
+  const m = info(s.market);
+  if (!m || muted.has(s.market) || (zoneOnly && s.type !== 'IN_ZONE')) return; // still kept in the list
   const text = `${s.market}: ${TYPE[s.type]}, ${s.side > 0 ? 'buy' : 'sell'} side at ${num(s.price, m.decimals)}`;
-  const el = document.createElement('div');
+  const el = document.createElement('button');
+  el.onclick = () => setView(s.market);
   el.className = cls(s.side);
   el.textContent = text;
   $('toasts').append(el);
@@ -347,25 +379,34 @@ function seg(id, key, conv = v => v) {
     render();
   };
 }
-seg('fMarket', 'market');
+$('tabs').onclick = e => {
+  const b = e.target.closest('button');
+  if (b) setView(b.dataset.v);
+};
+$('fMarket').onchange = e => setView(e.target.value || 'best');
 seg('fSide', 'side', Number);
 $('fTf').onchange = e => { f.tf = e.target.value; rankedAt = 0; render(); };
 $('fSort').onchange = e => { f.sort = e.target.value; rankedAt = 0; render(); };
 
 function renderBar() {
-  setHtml($('fMarket'), `<button data-v="" class="${f.market ? '' : 'on'}">All</button>${S.markets.map(m => `<button data-v="${m.id}" class="${f.market === m.id ? 'on' : ''}">${m.id}</button>`).join('')}`);
-  const pool = S.tiles.filter(t => (!f.market || t.m === f.market) && (!f.tf || t.tf === f.tf));
+  setHtml($('tabs'), [{ id: 'best', name: 'Best' }, ...S.groups].map(g => `<button data-v="${g.id}" class="${view === g.id ? 'on' : ''}">${g.name}</button>`).join(''));
+  setHtml($('fMarket'), `<option value="">Market…</option>${S.groups.map(g => `<optgroup label="${g.name}">${S.all.filter(m => m.group === g.id).map(m => `<option>${m.id}</option>`).join('')}</optgroup>`).join('')}`);
+  const one = S.all.some(m => m.id === view) ? view : '';
+  if (document.activeElement !== $('fMarket')) $('fMarket').value = one;
+  $('fMarket').classList.toggle('on', Boolean(one));
+  const pool = S.tiles.filter(t => !f.tf || t.tf === f.tf);
   const up = pool.filter(t => t.group > 0).length;
   $('nAll').textContent = pool.length;
   $('nUp').textContent = $('cUp').textContent = up;
   $('nDn').textContent = $('cDn').textContent = pool.length - up;
   $('demo').hidden = !S.demo;
   $('session').textContent = S.sessions.length ? S.sessions.join(' + ') : 'Quiet hours';
-  const live = S.markets.filter(m => m.status.state === 'live').length;
-  $('live').className = `chip ${live === S.markets.length ? 'up' : 'dn'}`;
-  $('live').lastChild.textContent = `${live === S.markets.length ? (S.demo ? 'DEMO' : 'LIVE') : `${live}/${S.markets.length} LIVE`} ${new Date(S.now).toLocaleTimeString('en-GB')}`;
+  const live = S.all.filter(m => m.status === 'live').length;
+  const all = S.all.length;
+  $('live').className = `chip ${live === all ? 'up' : 'dn'}`;
+  $('live').lastChild.textContent = `${live === all ? (S.demo ? 'DEMO' : 'LIVE') : `${live}/${all} LIVE`} ${new Date(S.now).toLocaleTimeString('en-GB')}`;
   const row = m => `<li class="${cls(m.chg)}"><span>${m.short}</span><b>${pct(m.chg)}</b><small>${m.rank == null ? '' : `bigger than ${Math.round(m.rank * 100)}% of days`}</small></li>`;
-  const shown = S.markets.filter(m => m.ready && (!f.market || m.id === f.market)).sort((a, b) => b.move - a.move);
+  const shown = S.markets.filter(m => m.ready).sort((a, b) => b.move - a.move);
   setHtml($('movesUp'), shown.filter(m => m.chg >= 0).map(row).join(''));
   setHtml($('movesDn'), shown.filter(m => m.chg < 0).map(row).join(''));
 }
@@ -377,7 +418,7 @@ function render() {
   renderBar();
   const tiles = renderTiles();
   const links = renderCards(tiles);
-  const visible = new Set(S.markets.filter(m => !f.market || m.id === f.market).map(m => m.id));
+  const visible = new Set(S.markets.map(m => m.id));
   const left = $('left');
   const stacked = left.offsetTop > 20;
   $('flow').style.cssText = stacked ? `top:${left.offsetTop}px;height:${left.offsetHeight}px` : '';
@@ -389,28 +430,45 @@ function render() {
 }
 
 async function loadLanes() {
-  const key = S.markets.map(m => `${S.dayStart}:${m.days ?? 0}`).join();
+  const key = S.markets.map(m => `${m.id}:${S.dayStart}:${m.days ?? 0}`).join();
   if (key === lanesKey) return;
   lanesKey = key;
   try {
-    lanes = await (await fetch('api/lanes')).json();
+    const got = await (await fetch(`api/lanes?view=${view}`)).json();
+    if (lanesKey !== key) return; // another view was opened meanwhile
+    lanes = got;
     render();
   } catch {
     lanesKey = '';
   }
 }
 
-const es = new EventSource('api/stream');
-es.addEventListener('state', e => {
+let es = null;
+function connect() {
+  es?.close();
+  es = new EventSource(`api/stream?view=${view}`);
+  es.addEventListener('state', onState);
+  es.addEventListener('signal', e => S && onSignal(JSON.parse(e.data)));
+}
+function setView(v) {
+  view = v;
+  localStorage.setItem('view', v);
+  rankedAt = 0;
+  $('cards').scrollTop = 0;
+  connect();
+}
+function onState(e) {
   S = JSON.parse(e.data);
+  if (view !== 'best' && !S.groups.some(g => g.id === view) && !S.all.some(m => m.id === view)) view = 'best';
   // the 4-hour tiles always move further than the 5-minute ones, so compare moves in volatility units
   for (const t of S.tiles) t.atrPct = Math.sqrt({ '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240 }[t.tf]) * (market(t.m).adrPct || 1);
   lastMsg = performance.now();
   document.body.classList.remove('stale');
   render();
   loadLanes();
-});
-es.addEventListener('signal', e => S && onSignal(JSON.parse(e.data)));
+}
+connect();
+$('cards').onscroll = () => render();
 setInterval(() => {
   if (performance.now() - lastMsg < 6000) return;
   document.body.classList.add('stale');

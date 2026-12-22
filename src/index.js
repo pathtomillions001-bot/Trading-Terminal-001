@@ -3,7 +3,7 @@ import { createServer } from './server.js';
 import { SimFeed } from './feeds/sim.js';
 import { Store } from './store.js';
 import { Terminal } from './terminal.js';
-import { DAY, dayStart, tradingWeekday } from './time.js';
+import { DAY, dayStart, tradingDay } from './time.js';
 
 const demo = process.argv.includes('--demo');
 const port = Number(process.env.PORT || 4700);
@@ -12,7 +12,7 @@ const host = process.env.HOST || '127.0.0.1';
 if (demo) {
   // the latest weekday at 13:40 New York, so there is a day's movement to look at
   let start = dayStart(Date.now()) - DAY;
-  while ([0, 6].includes(tradingWeekday(start))) start -= DAY;
+  while (!tradingDay('stock', start)) start -= DAY;
   setNow(start + (20 * 60 + 40) * 60e3);
 }
 
@@ -28,9 +28,6 @@ server.on('error', err => {
 server.listen(port, host, () => {
   console.log(`Trading Terminal ${demo ? '(DEMO, simulated prices) ' : ''}at http://localhost:${port}`);
 });
-await terminal.start();
-for (const m of terminal.markets) console.log(`  ${m.cfg.id}: ${m.status.state === 'down' ? `NOT CONNECTED, ${m.status.note}` : m.feed.label}`);
-
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     terminal.stop();
@@ -40,3 +37,6 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     process.exit(0);
   });
 }
+
+await terminal.start(); // the page already works and fills in as markets load
+for (const m of terminal.markets) console.log(`  ${m.cfg.id}: ${m.status.state === 'down' ? `NOT CONNECTED, ${m.status.note}` : m.feed.label}`);

@@ -70,6 +70,7 @@ export function describeZone(z, { price, atr, vwap }) {
   if (z.push >= 8) hit(35, 'very stretched move');
   else if (z.push >= 5) hit(20, 'stretched move');
   if (z.tests >= 2) hit(15, `tested ${z.tests} times`);
+  if (z.thin) hit(20, 'zone formed while the real market was shut');
   if ((price - vwap) * z.side < 0) hit(15, 'against average price');
   const inZone = price >= z.lo && price <= z.hi;
   const gap = z.side > 0 ? price - z.hi : z.lo - price;

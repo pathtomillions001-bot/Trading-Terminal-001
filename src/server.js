@@ -8,31 +8,42 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 /** Read-only web server: the page, its data, and one live stream. Nothing can be changed through it. */
 export function createServer(terminal) {
-  const clients = new Set();
+  const clients = new Map(); // response → the view it shows
   const event = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
-  const send = msg => {
-    for (const c of clients) if (c.writableLength < 2e6) c.write(msg); // skip a client that fell behind
+  const free = c => c.writableLength < 2e6; // skip a client that fell behind
+  terminal.onState = () => {
+    const made = new Map(); // clients on the same view share one message
+    for (const [c, view] of clients) {
+      if (!free(c)) continue;
+      if (!made.has(view)) made.set(view, event('state', terminal.view(view)));
+      c.write(made.get(view));
+    }
   };
-  terminal.onState = s => clients.size && send(event('state', s));
-  terminal.onSignal = s => send(event('signal', s));
+  terminal.onSignal = s => {
+    for (const c of clients.keys()) c.write(event('signal', s));
+  };
 
   const json = (res, data, code = 200) => {
     res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify(data));
   };
 
+  const known = new Set(terminal.markets.flatMap(m => [m.cfg.id, m.cfg.group]));
+
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
+    const asked = url.searchParams.get('view');
+    const view = known.has(asked) ? asked : 'best';
     if (req.method !== 'GET') return json(res, { error: 'read only' }, 405);
     if (url.pathname === '/api/stream') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-      if (terminal.state) res.write(event('state', terminal.state));
-      clients.add(res);
+      if (terminal.state) res.write(event('state', terminal.view(view)));
+      clients.set(res, view);
       req.on('close', () => clients.delete(res));
       return;
     }
-    if (url.pathname === '/api/state') return json(res, terminal.state ?? null);
-    if (url.pathname === '/api/lanes') return json(res, terminal.getLanes());
+    if (url.pathname === '/api/state') return json(res, terminal.view(view));
+    if (url.pathname === '/api/lanes') return json(res, terminal.getLanes(view));
     if (url.pathname === '/api/detail') {
       const d = terminal.detail(url.searchParams.get('m'), url.searchParams.get('tf'));
       return d ? json(res, d) : json(res, { error: 'not found' }, 404);
@@ -52,7 +63,7 @@ export function createServer(terminal) {
     });
   });
   server.dropClients = () => {
-    for (const c of clients) c.end();
+    for (const c of clients.keys()) c.end();
   };
   return server;
 }

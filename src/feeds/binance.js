@@ -53,7 +53,7 @@ export class BinanceFeed {
     this.sockets = [
       new LiveSocket({
         url: `${this.ws}/market/ws/${s}@aggTrade`,
-        silentMs: 180000,
+        silentMs: 900000, // a quiet market can go minutes without a trade; the book socket shows the line is up
         onState,
         onMessage: m => {
           // m.m: the buyer was the resting order, so the seller was the aggressor

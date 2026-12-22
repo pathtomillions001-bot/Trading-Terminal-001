@@ -11,13 +11,15 @@
 <body>
 <nav class="rail" aria-label="Main">
   <img src="icon.svg" alt="" width="22" height="22">
+  <button id="btnMarkets" title="All markets" aria-label="All markets"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
   <button id="btnSignals" title="Signals and results" aria-label="Signals and results"><svg viewBox="0 0 24 24"><path d="M4 18 10 11l4 4 6-9"/><path d="M15 6h5v5"/></svg><i id="sigCount" hidden></i></button>
   <button id="btnAlerts" title="Sound and pop-up alerts" aria-label="Sound and pop-up alerts" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg></button>
   <span class="grow"></span>
   <button id="btnHelp" title="How to read this" aria-label="How to read this"><svg viewBox="0 0 24 24"><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2"/><path d="M12 18v.1"/></svg></button>
 </nav>
 <header class="bar">
-  <div class="seg" id="fMarket" role="group" aria-label="Market"></div>
+  <div class="seg" id="tabs" role="group" aria-label="Markets"></div>
+  <select id="fMarket" aria-label="One market"></select>
   <div class="seg" id="fSide" role="group" aria-label="Direction">
     <button data-v="0" class="on">All <b id="nAll">0</b></button>
     <button data-v="1" class="up">Bullish <b id="nUp">0</b></button>
@@ -26,7 +28,7 @@
   <span class="grow"></span>
   <label>Timeframe <select id="fTf"><option value="">All</option><option>5m</option><option>15m</option><option>30m</option><option>1h</option><option>4h</option></select></label>
   <label>Sort <select id="fSort"><option value="strength">Strongest</option><option value="move">Biggest move</option><option value="zone">Nearest zone</option></select></label>
-  <span class="chip demo" id="demo" hidden>Demo, simulated prices</span>
+  <span class="chip demo" id="demo" hidden>Simulated prices</span>
   <span class="chip" id="session">–</span>
   <span class="chip" id="live"><i></i><span>Connecting</span></span>
 </header>

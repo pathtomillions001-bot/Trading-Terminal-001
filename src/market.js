@@ -3,12 +3,13 @@ import { HISTORY, LANE_DAYS, TIMEFRAMES } from './config.js';
 import { describeZone, findZones } from './engine/orderblocks.js';
 import { measure, pastReadings, percentile, score, WINDOW } from './engine/flow.js';
 import { buildSetup } from './engine/setup.js';
-import { DAY, dayStart, realMarketOpen, tradingWeekday, usCashOpen } from './time.js';
+import { DAY, dayStart, realMarketOpen, tradingDay, usCashOpen } from './time.js';
 import { Series } from './series.js';
 import { pickSource, probeSources } from './feeds/index.js';
 
 const SLOT = 15 * 60e3;
 const SLOTS = DAY / SLOT;
+const QUIET_MS = 180e3;
 
 /** One market: its feed, candles, order book lean and the analysis drawn on the screen. */
 export class Market {
@@ -27,9 +28,9 @@ export class Market {
     this.book = null;
     this.bookPast = [];
     this.oi = null;
-    this.rate = { b: 0, s: 0 };
     this.cache = {};
     this.lanes = null;
+    this.pastLanes = null;
   }
 
   async start() {
@@ -45,7 +46,8 @@ export class Market {
       }
       this.reset();
       this.feed = feed;
-      await this.refresh(true);
+      await this.refresh(Infinity);
+      feed.release?.();
       await this.refreshOi();
       if (this.stopped) return;
       this.downSince = 0;
@@ -80,7 +82,7 @@ export class Market {
       const gap = this.downSince ? Date.now() - this.downSince : 0;
       this.downSince = 0;
       this.status = { state: 'live', note: '' };
-      if (gap > 0) this.refresh(true).catch(() => {}); // fill what was missed
+      if (gap > 0) this.refresh(gap).catch(() => {}); // fill what was missed
       return;
     }
     this.downSince ||= Date.now();
@@ -92,8 +94,6 @@ export class Market {
     this.price = t.p;
     this.lastTradeAt = clock();
     for (const s of Object.values(this.series)) s.add(t);
-    if (t.side > 0) this.rate.b += t.p * t.q;
-    else if (t.side < 0) this.rate.s += t.p * t.q;
   }
 
   onBook(v) {
@@ -101,10 +101,10 @@ export class Market {
     this.book = this.book === null ? v : this.book + (v - this.book) * 0.05; // about 10 s of smoothing
   }
 
-  /** Candles from the exchange: all of them, or just the latest few to correct our live-built ones. */
-  async refresh(full = false) {
+  /** Candles from the exchange covering the last `gap` ms, plus a few to correct our live-built ones. */
+  async refresh(gap = 0) {
     for (const [min, s] of Object.entries(this.series)) {
-      s.merge(await this.feed.klines(Number(min), full ? HISTORY[min] : 3));
+      s.merge(await this.feed.klines(Number(min), Math.min(HISTORY[min], Math.ceil(gap / s.ms) + 3)));
     }
     this.price ??= this.series[1].bars.at(-1)?.c ?? null;
   }
@@ -136,7 +136,7 @@ export class Market {
     const key = s.bars[closed - 1]?.t;
     let c = this.cache[tf.id];
     if (c?.key !== key) {
-      c = this.cache[tf.id] = { key, past: pastReadings(s.bars, closed), zones: findZones(s.bars, closed) };
+      c = this.cache[tf.id] = { key, past: pastReadings(s.bars, closed), zones: findZones(s.bars, closed).map(z => ({ ...z, thin: !this.openDuring(z.t, s.ms) })) };
     }
     const fast = tf.min <= 15;
     if (fast && (!this.sortedBook || this.sortedBook.at !== Math.floor(now / 1000))) {
@@ -149,44 +149,55 @@ export class Market {
     return { tf: tf.id, min: tf.min, weight: tf.weight, ...flow, group: side, atr: m.atr, vwap: m.vwap, chg: m.chg, known: m.known, profile: m.profile, zones, zone };
   }
 
+  /** Was the real market open at any point of a candle? */
+  openDuring(t, ms) {
+    return [0, 0.25, 0.5, 0.75].some(f => realMarketOpen(this.cfg.hours, t + ms * f)) || realMarketOpen(this.cfg.hours, t + ms - 1);
+  }
+
   /** Today and the last 30 trading days as moves from each day's open, in average daily ranges. */
   buildLanes(now) {
     const today = dayStart(now);
-    const days = new Map();
-    for (const b of this.series[15].bars) {
-      const d = dayStart(b.t);
-      if (!days.has(d)) days.set(d, []);
-      days.get(d).push(b);
-    }
-    const past = [...days.entries()].filter(([d, bars]) => {
-      if (d >= today || bars[0].t > d + 2 * SLOT) return false; // unfinished first day
-      const wd = tradingWeekday(d);
-      return this.cfg.hours === 'always' || (wd >= 1 && wd <= 5);
-    }).slice(-LANE_DAYS);
-    const hi = bars => Math.max(...bars.map(b => b.h));
-    const lo = bars => Math.min(...bars.map(b => b.l));
-    const adr = past.length ? past.reduce((s, [, b]) => s + (hi(b) - lo(b)) / b[0].o, 0) / past.length : null;
-    const path = ([d, bars]) => {
+    const { bars } = this.series[15];
+    const hi = list => Math.max(...list.map(b => b.h));
+    const lo = list => Math.min(...list.map(b => b.l));
+    const path = (d, list, adr) => {
       const out = [0];
-      for (const b of bars) {
+      for (const b of list) {
         const i = Math.floor((b.t - d) / SLOT) + 1;
         if (i > SLOTS) break;
         while (out.length < i) out.push(out.at(-1)); // no trades: price stood still
-        out[i] = (b.c / bars[0].o - 1) / adr;
+        out[i] = (b.c / list[0].o - 1) / adr;
       }
       return out;
     };
-    const todayBars = days.get(today) || [];
-    const prev = past.at(-1)?.[1];
+
+    const key = `${today}:${bars[0]?.t}`;
+    if (this.pastLanes?.key !== key) {
+      const days = new Map();
+      for (const b of bars) {
+        const d = dayStart(b.t);
+        if (!days.has(d)) days.set(d, []);
+        days.get(d).push(b);
+      }
+      // finished days the real market traded on; the first may be cut off, so check its start
+      const past = [...days].filter(([d, list]) => d < today && list[0].t <= d + 2 * SLOT && tradingDay(this.cfg.hours, d)).slice(-LANE_DAYS);
+      const adr = past.length ? past.reduce((s, [, b]) => s + (hi(b) - lo(b)) / b[0].o, 0) / past.length : null;
+      const prev = past.at(-1)?.[1];
+      this.pastLanes = {
+        key, adr, close: prev?.at(-1).c ?? null, prevHigh: prev ? hi(prev) : null, prevLow: prev ? lo(prev) : null,
+        past: adr ? past.map(([d, list]) => path(d, list, adr)) : [],
+      };
+    }
+    const { adr, close, prevHigh, prevLow, past } = this.pastLanes;
+    let from = bars.length;
+    while (from > 0 && bars[from - 1].t >= today) from--;
+    const list = bars.slice(from);
     this.lanes = {
-      day: today, slot: Math.floor((now - today) / SLOT), adr,
-      open: todayBars[0]?.o ?? prev?.at(-1).c ?? this.price,
-      high: todayBars.length ? hi(todayBars) : null,
-      low: todayBars.length ? lo(todayBars) : null,
-      prevHigh: prev ? hi(prev) : null,
-      prevLow: prev ? lo(prev) : null,
-      past: adr ? past.map(path) : [],
-      today: adr && todayBars.length ? path([today, todayBars]) : [0],
+      day: today, slot: Math.floor((now - today) / SLOT), adr, past, prevHigh, prevLow,
+      open: list[0]?.o ?? close ?? this.price,
+      high: list.length ? hi(list) : null,
+      low: list.length ? lo(list) : null,
+      today: adr && list.length ? path(today, list, adr) : [0],
     };
     return this.lanes;
   }
@@ -199,6 +210,8 @@ export class Market {
     const cautions = [];
     if (!open) cautions.push('the real market is closed: thin trading');
     else if (this.cfg.hours === 'index' && !usCashOpen(now)) cautions.push('outside US stock hours: thinner trading');
+    const quiet = this.lastTradeAt && now - this.lastTradeAt > QUIET_MS;
+    if (quiet) cautions.unshift(`no trade for ${Math.round((now - this.lastTradeAt) / 60e3)} minutes`);
     if (lanes.past.length < 10) cautions.push(`only ${lanes.past.length} days of history on this contract`);
     const levels = [
       [lanes.high, "Today's high", 1], [lanes.low, "Today's low", -1], // they move with price, so one way only
@@ -219,7 +232,7 @@ export class Market {
       const up = this.price >= b[Math.max(0, b.length - 25)].c;
       oi = { chg: oiChg, label: oiChg >= 0 ? (up ? 'LONG BUILD-UP' : 'SHORT BUILD-UP') : up ? 'SHORT COVERING' : 'LONG UNWINDING' };
     }
-    return { frames, setup, open, chg, move, rank, oi, lanes };
+    return { frames, setup, open, quiet: Boolean(quiet), chg, move, rank, oi, lanes };
   }
 
   /** Net aggressive share of volume per minute, −1…1, for the live-flow strip. */

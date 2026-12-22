@@ -310,11 +310,12 @@ export function drawFlow(cv, { state, lanes, visible, rects, splitY, leftW, tile
         for (const o of [-3, 0, 3]) curve(gateR, y0 + o * 0.6, r.x, r.cy + o * 2.2, `rgba(${rgb(side)},${o ? 0.22 : 0.6})`, o ? 0.7 : 1.1);
       });
     }
-    curve(gateR, g.zero, leftW + 2, splitY, 'rgba(220,230,238,.6)', 1.3);
+    const split = tilesOn.up && tilesOn.dn; // the white line runs between the two groups
+    if (split) curve(gateR, g.zero, leftW + 2, splitY, 'rgba(220,230,238,.6)', 1.3);
     c.fillStyle = 'rgba(220,230,238,.6)';
     c.fillRect(g.x1, g.zero - 0.6, gateR - g.x1, 1.3);
-    if (links.length) c.fillRect(leftW, splitY - 0.6, links[0].x1 - leftW, 1.2);
-    for (const [x, y] of [[gateR, g.zero], [leftW + 2, splitY]]) {
+    if (split && links.length) c.fillRect(leftW, splitY - 0.6, links[0].x1 - leftW, 1.2);
+    for (const [x, y] of split ? [[gateR, g.zero], [leftW + 2, splitY]] : [[gateR, g.zero]]) {
       c.fillStyle = '#e8eef2';
       c.beginPath();
       c.arc(x, y, 3.2, 0, 7);
