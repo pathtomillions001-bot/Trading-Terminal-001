@@ -22,6 +22,7 @@ const store = new Store(demo ? ':memory:' : 'data/terminal.db');
 const mt5 = new MT5Manager({ demo });
 const terminal = new Terminal({ store, demo, mt5, executeSignal: s => { mt5.handle(s); }, makeFeed: demo ? m => new SimFeed(m.id) : null });
 if (mt5.effectiveMode() !== 'off') console.log(`MT5 auto-trade: ${mt5.effectiveMode().toUpperCase()} (set in the MT5 panel; off = signals only)`);
+mt5.startMonitor(); // breakeven sweeps; a no-op unless live mode uses the breakeven exit style
 const server = createServer(terminal);
 
 server.on('error', err => {

@@ -19,6 +19,7 @@ class FakeBridge {
     if (cmd === 'symbol') return this.info;
     if (cmd === 'positions') return this.positions;
     if (cmd === 'order') return { ticket: 7, price: args.side > 0 ? this.info.ask : this.info.bid };
+    if (cmd === 'modify') return { ticket: args.ticket, sl: args.sl, tp: args.tp };
     if (cmd === 'close') return { closed: this.positions.length };
     throw new Error(`unexpected ${cmd}`);
   }
@@ -123,6 +124,43 @@ test('bridge reads the minimum stop distance from trade_stops_level, not the mis
   const src = fs.readFileSync(new URL('../bridge/mt5_bridge.py', import.meta.url), 'utf8');
   assert.match(src, /trade_stops_level/);
   assert.doesNotMatch(src, /info\.stops_level/); // direct attribute access crashed live orders on JustMarkets
+});
+
+test('breakeven exit: take profit at target 2, stop moves to entry plus buffer after target 1', async () => {
+  const fake = new FakeBridge();
+  const m = tmpManager({ transport: fake });
+  m.save({ mode: 'live', liveConfirmed: true, riskPct: 1, exitStyle: 'be-t2', beBufferPct: 10 });
+  await m.handle(signal()); // buy: signal entry 100, stop 99, t1 102, t2 104; fills at ask 100.2, ticket 7
+  assert.equal(fake.orders().length, 1);
+  assert.equal(fake.orders()[0][1].tp, 104); // target 2, not target 1
+  assert.equal(m.executions.at(-1).ticket, 7);
+  const modifies = () => fake.calls.filter(c => c[0] === 'modify');
+  fake.positions = [{ ticket: 7, symbol: 'XAUUSD', type: 0, volume: 0.86, price_open: 100.2, profit: 0, sl: 99, tp: 104, magic: 390001 }];
+  await m.sweepBreakeven(); // price still below target 1: nothing happens
+  assert.equal(modifies().length, 0);
+  fake.info = { ...fake.info, bid: 102.1, ask: 102.2 }; // target 1 reached
+  await m.sweepBreakeven();
+  assert.equal(modifies().length, 1);
+  assert.ok(Math.abs(modifies()[0][1].sl - 100.32) < 1e-9, modifies()[0][1].sl); // entry 100.2 + 10% of the 1.2 risk distance
+  assert.equal(modifies()[0][1].tp, 104);
+  assert.equal(m.executions.at(-1).status, 'BE_MOVED');
+  await m.sweepBreakeven();
+  assert.equal(modifies().length, 1); // not repeated
+});
+
+test('default exit style still closes at target 1 and never moves the stop; exit settings validated', async () => {
+  const fake = new FakeBridge();
+  const m = tmpManager({ transport: fake });
+  assert.throws(() => m.save({ exitStyle: 'nope' }), /unknown exit style/);
+  m.save({ mode: 'live', liveConfirmed: true, beBufferPct: 999 });
+  assert.equal(m.publicSettings().beBufferPct, 100); // clamped
+  assert.equal(m.publicSettings().exitStyle, 't1');
+  await m.handle(signal());
+  assert.equal(fake.orders()[0][1].tp, 102);
+  fake.positions = [{ ticket: 7, symbol: 'XAUUSD', type: 0, volume: 0.86, price_open: 100.2, profit: 0, sl: 99, tp: 102, magic: 390001 }];
+  fake.info = { ...fake.info, bid: 102.1, ask: 102.2 };
+  await m.sweepBreakeven();
+  assert.equal(fake.calls.filter(c => c[0] === 'modify').length, 0);
 });
 
 test('flip can close (paper records what live would do)', async () => {

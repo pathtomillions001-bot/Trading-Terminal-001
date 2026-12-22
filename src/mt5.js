@@ -28,6 +28,8 @@ export const DEFAULT_SETTINGS = {
   riskPct: 1, fixedLot: 0.01, minRR: 1.2,
   maxTradesPerDay: 10, maxOpenPositions: 3, maxPriceGapPct: 0.5, maxSpreadPct: 0.1,
   magic: 390001, closeOnFlip: false,
+  exitStyle: 't1', // 't1' = take profit at target 1; 'be-t2' = move stop to breakeven+buffer at target 1, take profit at target 2
+  beBufferPct: 10, // breakeven buffer, as a percentage of the trade's entry-to-stop distance
   symbols: {}, markets: [], // markets [] = every market may trade
 };
 
@@ -56,6 +58,13 @@ export class MT5Manager {
     this.transport = transport; // injected fake for tests; null in real running
     this.settings = this.#loadSettings();
     this.executions = this.#loadTrades();
+    this.byTicket = new Map(); // live fills by MT5 ticket, for the breakeven monitor (survives restarts via the trade log)
+    for (const e of this.executions) {
+      if (!e.ticket) continue;
+      if (e.status === 'FILLED' && e.mode === 'live') this.byTicket.set(e.ticket, { ...e, beMoved: false });
+      if (e.status === 'BE_MOVED') { const x = this.byTicket.get(e.ticket); if (x) x.beMoved = true; }
+    }
+    this.monitorTimer = null;
     this.chain = Promise.resolve();
     this.proc = null;
     this.pending = new Map();
@@ -123,6 +132,12 @@ export class MT5Manager {
     if ('maxSpreadPct' in patch) s.maxSpreadPct = clamp(num(patch.maxSpreadPct, s.maxSpreadPct), 0, 5);
     if ('magic' in patch) s.magic = Math.round(clamp(num(patch.magic, s.magic), 1, 999999999));
     if ('closeOnFlip' in patch) s.closeOnFlip = Boolean(patch.closeOnFlip);
+    if ('exitStyle' in patch) {
+      const v = String(patch.exitStyle);
+      if (!['t1', 'be-t2'].includes(v)) throw new Error(`unknown exit style: ${v}`);
+      s.exitStyle = v;
+    }
+    if ('beBufferPct' in patch) s.beBufferPct = clamp(num(patch.beBufferPct, s.beBufferPct), 0, 100);
     if (patch.symbols && typeof patch.symbols === 'object') {
       for (const [k, v] of Object.entries(patch.symbols)) {
         if (KNOWN.has(k)) {
@@ -149,6 +164,7 @@ export class MT5Manager {
       today: this.todayCount(), connected: Boolean(this.proc || this.transport) && this.initialised,
       account: this.account && { login: this.account.login, balance: this.account.balance, company: this.account.company, server: this.account.server },
       lastError: this.lastError, executions: this.executions.length,
+      exitStyle: this.settings.exitStyle, beBufferPct: this.settings.beBufferPct, monitored: this.byTicket.size,
     };
   }
 
@@ -195,7 +211,10 @@ export class MT5Manager {
       if (this.todayCount() >= st.maxTradesPerDay) return skip('daily trade limit reached');
 
       if (mode === 'paper') {
-        return this.#record({ signal: s, mode, symbol, lots: st.fixedLot, status: 'FILLED', note: 'Paper trade: logged only, nothing sent to MT5.' });
+        const note = st.exitStyle === 'be-t2' && s.t2
+          ? 'Paper trade: logged only. Live would hold past target 1 to target 2, moving the stop to breakeven + buffer at target 1.'
+          : 'Paper trade: logged only, nothing sent to MT5.';
+        return this.#record({ signal: s, mode, symbol, lots: st.fixedLot, status: 'FILLED', note });
       }
 
       await this.#ensureBridge();
@@ -213,11 +232,14 @@ export class MT5Manager {
         ? calcLots({ balance: info.balance, riskPct: st.riskPct, entry: mid, stop: s.stop, tickValue: info.tickValue, tickSize: info.tickSize, minLot: info.minLot, maxLot: info.maxLot, step: info.step })
         : normalizeLot(st.fixedLot, info);
       if (!(lots > 0)) return skip('could not size the lot from this symbol’s tick value');
+      const beMode = st.exitStyle === 'be-t2' && s.t2;
+      const tp = beMode ? s.t2 : s.t1;
       const res = await this.#call('order', {
-        symbol, side: s.side, volume: lots, sl: s.stop, tp: s.t1,
+        symbol, side: s.side, volume: lots, sl: s.stop, tp,
         magic: st.magic, comment: `TT ${s.market} #${s.id}`.slice(0, 31),
       });
-      return this.#record({ signal: s, mode, symbol, lots, price: res.price ?? mid, status: 'FILLED', note: `MT5 ticket ${res.ticket ?? '?'}` });
+      const note = `MT5 ticket ${res.ticket ?? '?'}${beMode ? '; take profit at target 2, stop moves to breakeven + buffer at target 1' : ''}`;
+      return this.#record({ signal: s, mode, symbol, lots, price: res.price ?? mid, status: 'FILLED', ticket: res.ticket ?? null, note });
     } catch (err) {
       this.lastError = err.message;
       return this.#record({ signal: s, mode, symbol, status: 'FAILED', note: err.message });
@@ -233,12 +255,70 @@ export class MT5Manager {
     return this.#record({ signal: s, mode, symbol, status: 'CLOSED', note: `closed ${r.closed} position(s) on the direction flip` });
   }
 
-  #record({ signal: s, mode, symbol, lots = null, price = null, status, note }) {
+  /* ---- breakeven exit: at target 1, move the stop to entry + a small buffer and hold to target 2 ---- */
+
+  sweepBreakeven() {
+    this.chain = this.chain.then(() => this.#sweep()).catch(err => {
+      this.lastError = err.message;
+      console.warn('[mt5]', err.message);
+    });
+    return this.chain;
+  }
+
+  startMonitor(ms = 5000) {
+    if (this.monitorTimer) return;
+    this.monitorTimer = setInterval(() => { this.sweepBreakeven(); }, ms);
+    this.monitorTimer.unref?.();
+  }
+
+  async #sweep() {
+    const st = this.settings;
+    if (this.effectiveMode() !== 'live' || st.exitStyle !== 'be-t2') return;
+    await this.#ensureBridge();
+    const positions = await this.#call('positions', { magic: st.magic });
+    const ticks = new Map();
+    for (const p of positions) {
+      const ex = this.byTicket.get(p.ticket);
+      if (!ex || ex.beMoved || !ex.t1) continue;
+      const dir = p.type === 0 ? 1 : -1; // POSITION_TYPE_BUY = 0, SELL = 1
+      const entry = Number(p.price_open);
+      const riskDist = Math.abs(entry - (ex.stop ?? entry));
+      if (!(entry > 0) || !(riskDist > 0)) continue;
+      const be = entry + dir * riskDist * (st.beBufferPct / 100);
+      const eps = riskDist * 1e-6 + 1e-12;
+      if (dir > 0 && (p.sl ?? -Infinity) >= be - eps) continue; // already at or past breakeven
+      if (dir < 0 && (p.sl ?? Infinity) <= be + eps) continue;
+      if (!ticks.has(p.symbol)) ticks.set(p.symbol, await this.#call('symbol', { symbol: p.symbol }));
+      const info = ticks.get(p.symbol);
+      const price = dir > 0 ? info.ask : info.bid;
+      if (!(price > 0)) continue;
+      const hitT1 = dir > 0 ? price >= ex.t1 : price <= ex.t1;
+      if (!hitT1) continue;
+      if (dir > 0 ? be >= price : be <= price) continue; // breakeven stop must still sit behind the market
+      const pseudo = { id: ex.signalId, market: ex.market, side: ex.side, price: ex.price, stop: ex.stop, t1: ex.t1, t2: ex.t2 };
+      try {
+        const tp = p.tp || ex.t2 || ex.t1;
+        const res = await this.#call('modify', { ticket: p.ticket, symbol: p.symbol, sl: be, tp, magic: st.magic });
+        ex.beMoved = true;
+        this.#record({
+          signal: { ...pseudo, type: 'BE_MOVED' }, mode: 'live', symbol: p.symbol, lots: p.volume ?? ex.lots,
+          price: res.price ?? price, status: 'BE_MOVED', ticket: p.ticket,
+          note: `stop moved to ${Number(be.toFixed(5))} (breakeven + ${st.beBufferPct}% of risk) after target 1; holding to target 2`,
+        });
+      } catch (err) {
+        this.lastError = err.message;
+        this.#record({ signal: { ...pseudo, type: 'BE_MOVED' }, mode: 'live', symbol: p.symbol, status: 'FAILED', ticket: p.ticket, note: `breakeven move failed: ${err.message}` });
+      }
+    }
+  }
+
+  #record({ signal: s, mode, symbol, lots = null, price = null, status, note, ticket = null }) {
     const rec = {
       at: Date.now(), signalId: s.id, market: s.market, symbol, side: s.side, type: s.type, mode,
-      lots, price: price ?? s.price, stop: s.stop, t1: s.t1, status, note,
+      lots, price: price ?? s.price, stop: s.stop, t1: s.t1, t2: s.t2 ?? null, ticket, status, note,
     };
     this.executions.push(rec);
+    if (ticket != null && status === 'FILLED' && mode === 'live') this.byTicket.set(ticket, { ...rec, beMoved: false });
     this.#persistTrades();
     try { this.onExec?.(rec); } catch { /* the page must never break execution */ }
     return rec;
@@ -351,6 +431,8 @@ export class MT5Manager {
   }
 
   shutdown() {
+    clearInterval(this.monitorTimer);
+    this.monitorTimer = null;
     this.chain = this.chain.then(async () => {
       if (this.proc) {
         try { this.proc.stdin.write(`${JSON.stringify({ id: ++this.seq, cmd: 'shutdown', args: {} })}\n`); } catch { /* closing anyway */ }
