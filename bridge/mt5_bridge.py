@@ -33,6 +33,15 @@ def num(v, default=0.0):
         return default
 
 
+def stops_dist(info):
+    """Broker's minimum stop/target distance in price units. The Python field is
+    trade_stops_level (SYMBOL_TRADE_STOPS_LEVEL); older packages used stops_level."""
+    lvl = getattr(info, "trade_stops_level", None)
+    if lvl is None:
+        lvl = getattr(info, "stops_level", 0)
+    return num(lvl) * num(info.point)
+
+
 def need_mt5():
     if mt5 is None:
         raise RuntimeError(NO_PKG)
@@ -81,7 +90,7 @@ def do_symbol(args):
         "digits": int(info.digits), "point": num(info.point),
         "tickValue": num(info.trade_tick_value), "tickSize": num(info.trade_tick_size),
         "minLot": num(info.volume_min, 0.01), "maxLot": num(info.volume_max, 100.0), "step": num(info.volume_step, 0.01),
-        "stopsLevel": num(info.stops_level) * num(info.point),
+        "stopsLevel": stops_dist(info),
         "balance": num(mt5.account_info().balance) if mt5.account_info() else 0.0,
     }
 
@@ -125,7 +134,7 @@ def do_order(args):
     digits = int(info.digits)
     sl = round(float(args["sl"]), digits)
     tp = round(float(args["tp"]), digits)
-    min_dist = num(info.stops_level) * num(info.point)
+    min_dist = stops_dist(info)
     if abs(price - sl) < min_dist or abs(price - tp) < min_dist:
         raise RuntimeError(f"stop/target for '{sym}' is closer than the broker's minimum distance "
                            f"({min_dist:g} price units). The signal was skipped rather than moved.")
