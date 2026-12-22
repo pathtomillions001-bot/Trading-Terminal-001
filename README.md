@@ -75,7 +75,8 @@ Setup on Windows: Python 3 from [python.org](https://www.python.org) (tick “Ad
 Safety limits in the panel: risk % per trade (hard max 5%, or a fixed lot), minimum reward:risk,
 max trades per day, max open positions from this terminal, one position per symbol, skip if your
 broker's price has moved too far from the signal price or the spread is too wide, and optional
-close-on-direction-flip. Trades are labelled with a magic number (default 390001) so **Close all
+close-on-direction-flip. The exit style can instead hold past Target 1: the stop then moves to breakeven plus a small buffer
+(a chosen percentage of the trade's risk distance) once Target 1 trades, and Target 2 becomes the take profit. Trades are labelled with a magic number (default 390001) so **Close all
 terminal trades** only closes this terminal's own positions. Every attempt (filled, skipped, failed)
 is written to the trade log in the panel and to `data/mt5-trades.json`.
 

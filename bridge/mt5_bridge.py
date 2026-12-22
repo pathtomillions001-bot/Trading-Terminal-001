@@ -103,7 +103,8 @@ def do_positions(args):
         if magic is not None and p.magic != magic:
             continue
         out.append({"ticket": p.ticket, "symbol": p.symbol, "type": int(p.type),
-                    "volume": num(p.volume), "price_open": num(p.price_open), "profit": num(p.profit), "magic": p.magic})
+                    "volume": num(p.volume), "price_open": num(p.price_open), "profit": num(p.profit),
+                    "sl": num(p.sl), "tp": num(p.tp), "magic": p.magic})
     return out
 
 
@@ -164,8 +165,33 @@ def do_close(args):
     return {"closed": closed}
 
 
+def do_modify(args):
+    """Move a position's stop loss / take profit (TRADE_ACTION_SLTP), e.g. stop to breakeven."""
+    need_mt5()
+    ticket = int(args["ticket"])
+    found = mt5.positions_get(ticket=ticket)
+    if not found:
+        raise RuntimeError(f"position {ticket} not found (already closed?)")
+    pos = found[0]
+    sym = str(args.get("symbol") or pos.symbol)
+    info = mt5.symbol_info(sym)
+    if info is None:
+        raise RuntimeError(f"symbol '{sym}' not found in MT5")
+    digits = int(info.digits)
+    sl = round(float(args["sl"]), digits)
+    tp_raw = args.get("tp")
+    tp = round(float(tp_raw), digits) if tp_raw not in (None, "") else round(num(pos.tp), digits)
+    req = {"action": mt5.TRADE_ACTION_SLTP, "symbol": sym, "position": ticket,
+           "sl": sl, "tp": tp, "magic": int(args.get("magic", pos.magic)), "comment": "TT be"}
+    res = mt5.order_send(req)
+    if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+        detail = f"{res.retcode}: {res.comment}" if res is not None else str(mt5.last_error())
+        raise RuntimeError(f"MT5 rejected the stop move ({detail})")
+    return {"ticket": ticket, "sl": sl, "tp": tp}
+
+
 COMMANDS = {"init": do_init, "account": do_account, "symbol": do_symbol,
-            "positions": do_positions, "order": do_order, "close": do_close}
+            "positions": do_positions, "order": do_order, "close": do_close, "modify": do_modify}
 
 
 def main():

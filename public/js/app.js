@@ -240,7 +240,7 @@ function mt5Form(d) {
   const v = x => esc(x ?? '');
   const checked = id => (!s.markets.length || s.markets.includes(id)) ? 'checked' : '';
   return `<h2>MT5 auto-trade</h2>
-  <div class="warnbox"><b>Off by default.</b> Paper mode only writes down the trades it <i>would</i> send. Live mode sends real orders to the MT5 account below, at the signal's stop and first target, sized by your risk %. Signals come from exchange prices, so your broker's price differs a little — a trade is skipped if the broker price moved too far from the signal. <b>Test on a demo account first.</b> Settings stay on this computer in data/mt5.json; the password is never shown on screen.</div>
+  <div class="warnbox"><b>Off by default.</b> Paper mode only writes down the trades it <i>would</i> send. Live mode sends real orders to the MT5 account below, at the signal's stop and target (or breakeven at target 1, then target 2, if that exit style is chosen), sized by your risk %. Signals come from exchange prices, so your broker's price differs a little — a trade is skipped if the broker price moved too far from the signal. <b>Test on a demo account first.</b> Settings stay on this computer in data/mt5.json; the password is never shown on screen.</div>
   <div class="mtf">
     <h3>Mode</h3>
     <label>Auto-trade mode<select id="mtMode">
@@ -259,6 +259,10 @@ function mt5Form(d) {
     <label>Fixed lot (when risk % is 0)<input id="mtFixed" type="number" step="0.01" min="0.01" value="${s.fixedLot}"></label>
     <label>Minimum reward:risk<input id="mtRR" type="number" step="0.1" min="0.5" value="${s.minRR}"></label>
     <label>Magic number (labels this terminal's trades)<input id="mtMagic" type="number" value="${s.magic}"></label>
+    <label>Exit style<select id="mtExit">
+      <option value="t1" ${s.exitStyle !== 'be-t2' ? 'selected' : ''}>Close at Target 1</option>
+      <option value="be-t2" ${s.exitStyle === 'be-t2' ? 'selected' : ''}>Breakeven at Target 1, hold to Target 2</option></select></label>
+    <label>Breakeven buffer (% of risk distance)<input id="mtBeBuffer" type="number" step="1" min="0" max="100" value="${s.beBufferPct ?? 10}"></label>
     <label>Max trades per day<input id="mtMaxTrades" type="number" min="1" value="${s.maxTradesPerDay}"></label>
     <label>Max open positions (this terminal)<input id="mtMaxOpen" type="number" min="1" value="${s.maxOpenPositions}"></label>
     <label>Skip if broker price differs by %<input id="mtGap" type="number" step="0.1" min="0" value="${s.maxPriceGapPct}"></label>
@@ -286,7 +290,7 @@ function collectMt5() {
     terminalPath: g('mtPath'), login: g('mtLogin'), password: g('mtPass'), server: g('mtServer'), pythonExe: g('mtPython'),
     riskPct: g('mtRisk'), fixedLot: g('mtFixed'), minRR: g('mtRR'), magic: g('mtMagic'),
     maxTradesPerDay: g('mtMaxTrades'), maxOpenPositions: g('mtMaxOpen'), maxPriceGapPct: g('mtGap'), maxSpreadPct: g('mtSpread'),
-    closeOnFlip: $('mtFlip').checked, symbols: {}, markets: [],
+    closeOnFlip: $('mtFlip').checked, exitStyle: $('mtExit').value, beBufferPct: g('mtBeBuffer'), symbols: {}, markets: [],
   };
   document.querySelectorAll('.mtSym').forEach(el => patch.symbols[el.dataset.m] = el.value);
   document.querySelectorAll('.mtMkt').forEach(el => { if (el.checked) patch.markets.push(el.dataset.m); });
@@ -418,7 +422,7 @@ const HELP = `<h2>How to read this</h2><dl class="help">
 <dt>Middle: each market on 5 timeframes</dt><dd>The strongest are on the right. The five dots are the checks: average price (VWAP), busiest price (POC), buyers against sellers, last 12 candles and order book. The box is the nearest order block, the white tag the busiest price. Click a tile for its chart.</dd>
 <dt>Right: one plan per market</dt><dd>Wait for price to reach the zone. SL is where the idea is wrong; T1 and T2 are the next levels ahead. The ring is a score, not a chance of winning.</dd>
 <dt>Prices</dt><dd>These come from exchange contracts that follow each market. Your broker's price will differ a little, so shift levels to match it. NASDAQ and SP500 show the QQQ and SPY funds' prices, not index points. Stocks only signal during New York's main session.</dd>
-<dt>MT5 auto-trade (bolt button, left rail)</dt><dd>Off by default. Paper mode only logs the trades it would send. Live mode sends real orders to your MT5 broker account for confirmed in-zone signals, at the signal stop and first target, sized by your risk %. Only the markets and symbol names you set there are used, with daily and open-position limits. Test on a demo account first.</dd></dl>
+<dt>MT5 auto-trade (bolt button, left rail)</dt><dd>Off by default. Paper mode only logs the trades it would send. Live mode sends real orders to your MT5 broker account for confirmed in-zone signals, at the signal stop and target (or breakeven at target 1, then target 2, if that exit style is chosen), sized by your risk %. Only the markets and symbol names you set there are used, with daily and open-position limits. Test on a demo account first.</dd></dl>
 <p>With MT5 live mode off, nothing here places orders.</p>`;
 
 $('btnSignals').onclick = () => {
