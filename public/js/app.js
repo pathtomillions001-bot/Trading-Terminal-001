@@ -446,7 +446,8 @@ $('dlgBody').onclick = e => {
 };
 $('btnHelp').onclick = () => open('help');
 $('dlgClose').onclick = () => $('dlg').close();
-$('dlg').onclick = e => e.target === $('dlg') && $('dlg').close();
+// block body on purpose: returning false here would cancel clicks (e.g. checkbox ticks) inside the dialog
+$('dlg').onclick = e => { if (e.target === $('dlg')) $('dlg').close(); };
 $('dlg').onclose = () => { dialog = null; };
 
 /* ---- alerts ---- */
